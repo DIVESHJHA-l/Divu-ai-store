@@ -1,0 +1,249 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Marketplace user profile with email/password identity, unique username, and publisher status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Full display name (2-60 chars)" },
+        "username": { "type": "string", "description": "Unique handle (3-30 chars, letters/digits/underscore)" },
+        "usernameLower": { "type": "string", "description": "Lowercase normalized unique handle" },
+        "email": { "type": "string", "description": "Account email address" },
+        "photoUrl": { "type": "string", "description": "Profile avatar URL" },
+        "developerBio": { "type": "string", "description": "Publisher bio or studio description" },
+        "profileCompleted": { "type": "boolean", "description": "Whether required profile fields are filled" },
+        "verifiedBadge": { "type": "boolean", "description": "Trusted publisher badge" },
+        "suspended": { "type": "boolean", "description": "Admin account suspension flag" },
+        "role": { "type": "string", "enum": ["user", "admin"], "description": "Role label (auth enforced via admins collection)" },
+        "savedAppIds": { "type": "array", "description": "Bookmarked application IDs (max 100)" },
+        "totalDownloads": { "type": "integer", "description": "Total downloads across user uploads" },
+        "uploadedCount": { "type": "integer", "description": "Number of apps submitted by user" },
+        "fcmToken": { "type": "string", "description": "Firebase Cloud Messaging device token" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "displayName", "username", "usernameLower", "email", "profileCompleted", "verifiedBadge", "suspended", "role", "createdAt", "updatedAt"]
+    },
+    "PublicCreator": {
+      "title": "PublicCreator",
+      "description": "Public unique username index for searching creators and viewing their uploaded APKs (no PII).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "usernameLower": { "type": "string" },
+        "displayName": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "developerBio": { "type": "string" },
+        "verifiedBadge": { "type": "boolean" },
+        "suspended": { "type": "boolean" },
+        "uploadedCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "usernameLower", "displayName", "verifiedBadge", "suspended", "createdAt", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted administrator membership document.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "grantedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Marketplace application category managed by administrators.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "slug": { "type": "string" },
+        "iconKey": { "type": "string" },
+        "description": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "appCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "iconKey", "sortOrder", "active", "appCount", "createdAt", "updatedAt"]
+    },
+    "ApplicationListing": {
+      "title": "ApplicationListing",
+      "description": "Android APK marketplace application listing and review metadata.",
+      "type": "object",
+      "properties": {
+        "uploaderId": { "type": "string" },
+        "uploaderName": { "type": "string" },
+        "uploaderUsername": { "type": "string" },
+        "name": { "type": "string" },
+        "packageName": { "type": "string" },
+        "shortDescription": { "type": "string" },
+        "fullDescription": { "type": "string" },
+        "category": { "type": "string" },
+        "versionName": { "type": "string" },
+        "versionCode": { "type": "integer" },
+        "whatsNew": { "type": "string" },
+        "developerName": { "type": "string" },
+        "appSizeBytes": { "type": "integer" },
+        "minAndroidVersion": { "type": "string" },
+        "minSdk": { "type": "integer" },
+        "iconUrl": { "type": "string" },
+        "screenshotUrls": { "type": "array" },
+        "apkUrl": { "type": "string" },
+        "apkSha256": { "type": "string" },
+        "securityCheckSummary": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "removed", "blocked"] },
+        "rejectionReason": { "type": "string" },
+        "featured": { "type": "boolean" },
+        "trendingScore": { "type": "integer" },
+        "downloadCount": { "type": "integer" },
+        "averageRating": { "type": "number" },
+        "reviewCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uploaderId", "uploaderName", "name", "packageName", "shortDescription", "fullDescription",
+        "category", "versionName", "versionCode", "developerName", "appSizeBytes",
+        "minAndroidVersion", "minSdk", "iconUrl", "screenshotUrls", "apkUrl", "apkSha256",
+        "securityCheckSummary", "status", "featured", "trendingScore", "downloadCount",
+        "averageRating", "reviewCount", "createdAt", "updatedAt"
+      ]
+    },
+    "AppReview": {
+      "title": "AppReview",
+      "description": "User rating and written review for an application (one per user per app).",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string" },
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "userPhotoUrl": { "type": "string" },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string" },
+        "status": { "type": "string", "enum": ["visible", "flagged", "hidden"] },
+        "reportCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appId", "userId", "username", "rating", "comment", "status", "reportCount", "createdAt", "updatedAt"]
+    },
+    "ReportItem": {
+      "title": "ReportItem",
+      "description": "User-submitted report for an application or abusive review.",
+      "type": "object",
+      "properties": {
+        "targetType": { "type": "string", "enum": ["app", "review"] },
+        "targetId": { "type": "string" },
+        "appId": { "type": "string" },
+        "reporterId": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "resolutionNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetType", "targetId", "appId", "reporterId", "reason", "details", "status", "createdAt", "updatedAt"]
+    },
+    "DownloadRecord": {
+      "title": "DownloadRecord",
+      "description": "Per-user APK download history entry with SHA-256 verification state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "appId": { "type": "string" },
+        "appName": { "type": "string" },
+        "packageName": { "type": "string" },
+        "versionName": { "type": "string" },
+        "versionCode": { "type": "integer" },
+        "appSizeBytes": { "type": "integer" },
+        "sha256": { "type": "string" },
+        "verified": { "type": "boolean" },
+        "localFilePath": { "type": "string" },
+        "status": { "type": "string", "enum": ["completed", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "appId", "appName", "packageName", "versionName", "versionCode", "appSizeBytes", "sha256", "verified", "status", "createdAt", "updatedAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "User-scoped notification for upload review status, updates, and account alerts.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "type": { "type": "string", "enum": ["upload_submitted", "app_approved", "app_rejected", "app_update", "account_alert"] },
+        "relatedAppId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "body", "type", "read", "createdAt", "updatedAt"]
+    },
+    "AdminSettings": {
+      "title": "AdminSettings",
+      "description": "Global marketplace configuration managed by admins.",
+      "type": "object",
+      "properties": {
+        "maxApkSizeMb": { "type": "integer" },
+        "requirePhoneVerification": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "featuredBannerTitle": { "type": "string" },
+        "featuredBannerSubtitle": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["maxApkSizeMb", "requirePhoneVerification", "maintenanceMode", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles and account metadata"
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/PublicCreator" },
+      "description": "Unique username reservation & public creator search index"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Authoritative admin UID registry"
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Marketplace app categories"
+    },
+    "/applications/{appId}": {
+      "schema": { "$ref": "#/entities/ApplicationListing" },
+      "description": "APK listings across pending, approved, rejected, removed, and blocked states"
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/AppReview" },
+      "description": "User ratings and reviews keyed deterministically by appId_userId"
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ReportItem" },
+      "description": "Abuse and security reports for apps and reviews"
+    },
+    "/users/{userId}/downloads/{downloadId}": {
+      "schema": { "$ref": "#/entities/DownloadRecord" },
+      "description": "Per-user cloud download history"
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Per-user marketplace notifications"
+    },
+    "/admin_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AdminSettings" },
+      "description": "Marketplace configuration settings"
+    }
+  }
+}

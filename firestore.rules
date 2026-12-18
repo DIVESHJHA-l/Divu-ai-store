@@ -1,0 +1,598 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             request.auth.token.get('email_verified', false) == true &&
+             request.auth.token.get('email', '').lower() == 'jha518379@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasValidServerTimestamps(data) {
+      return data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- ENTITY VALIDATION HELPERS ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60)) &&
+             data.username is string && data.username.matches('^[a-zA-Z0-9_]{3,30}$') &&
+             (!('usernameLower' in data) || (data.usernameLower is string && data.usernameLower.matches('^[a-z0-9_]{3,30}$'))) &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+             (!('phoneVerified' in data) || data.phoneVerified is bool) &&
+             data.profileCompleted is bool &&
+             data.verifiedBadge is bool &&
+             data.suspended is bool &&
+             data.role in ['user', 'admin'] &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 1000)) &&
+             (!('developerBio' in data) || (data.developerBio is string && data.developerBio.size() <= 300)) &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
+             (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
+             (!('totalDownloads' in data) || (data.totalDownloads is int && data.totalDownloads >= 0)) &&
+             (!('uploadedCount' in data) || (data.uploadedCount is int && data.uploadedCount >= 0)) &&
+             (!('savedAppIds' in data) || (
+               data.savedAppIds is list &&
+               data.savedAppIds.size() <= 100 &&
+               (data.savedAppIds.size() == 0 || data.savedAppIds[0] is string)
+             ));
+    }
+
+    function isValidPublicCreator(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.username is string && data.username.matches('^[a-zA-Z0-9_]{3,30}$') &&
+             data.usernameLower is string && data.usernameLower.matches('^[a-z0-9_]{3,30}$') &&
+             data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 1000)) &&
+             (!('developerBio' in data) || (data.developerBio is string && data.developerBio.size() <= 300)) &&
+             data.verifiedBadge is bool &&
+             data.suspended is bool &&
+             (!('uploadedCount' in data) || (data.uploadedCount is int && data.uploadedCount >= 0));
+    }
+
+    function isValidCategory(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 60 &&
+             data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 60 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 240)) &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+             data.active is bool &&
+             data.appCount is int && data.appCount >= 0;
+    }
+
+    function isValidApplication(data) {
+      return data.uploaderId is string && data.uploaderId.size() > 0 && data.uploaderId.size() <= 128 &&
+             data.uploaderName is string && data.uploaderName.size() >= 2 && data.uploaderName.size() <= 60 &&
+             (!('uploaderUsername' in data) || (data.uploaderUsername is string && data.uploaderUsername.size() <= 40)) &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             data.packageName is string && data.packageName.size() >= 3 && data.packageName.size() <= 160 &&
+             data.packageName.matches('^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$') &&
+             data.shortDescription is string && data.shortDescription.size() >= 5 && data.shortDescription.size() <= 160 &&
+             data.fullDescription is string && data.fullDescription.size() >= 10 && data.fullDescription.size() <= 4000 &&
+             data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
+             data.versionCode is int && data.versionCode >= 1 &&
+             (!('whatsNew' in data) || (data.whatsNew is string && data.whatsNew.size() <= 1500)) &&
+             data.developerName is string && data.developerName.size() >= 2 && data.developerName.size() <= 80 &&
+             data.appSizeBytes is int && data.appSizeBytes > 0 && data.appSizeBytes <= 157286400 &&
+             data.minAndroidVersion is string && data.minAndroidVersion.size() >= 1 && data.minAndroidVersion.size() <= 40 &&
+             data.minSdk is int && data.minSdk >= 21 && data.minSdk <= 40 &&
+             data.iconUrl is string && data.iconUrl.size() <= 1000 &&
+             data.screenshotUrls is list && data.screenshotUrls.size() >= 0 && data.screenshotUrls.size() <= 6 &&
+             (data.screenshotUrls.size() == 0 || data.screenshotUrls[0] is string) &&
+             data.apkUrl is string && data.apkUrl.size() <= 1200 &&
+             data.apkSha256 is string && data.apkSha256.size() == 64 &&
+             data.securityCheckSummary is string && data.securityCheckSummary.size() <= 500 &&
+             data.status in ['pending', 'approved', 'rejected', 'removed', 'blocked'] &&
+             (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+             data.featured is bool &&
+             data.trendingScore is int && data.trendingScore >= 0 &&
+             data.downloadCount is int && data.downloadCount >= 0 &&
+             (data.averageRating is int || data.averageRating is float) && data.averageRating >= 0 && data.averageRating <= 5 &&
+             data.reviewCount is int && data.reviewCount >= 0;
+    }
+
+    function isValidReview(data) {
+      return isValidId(data.appId) &&
+             data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.username is string && data.username.size() >= 2 && data.username.size() <= 50 &&
+             (!('userPhotoUrl' in data) || (data.userPhotoUrl is string && data.userPhotoUrl.size() <= 1000)) &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             data.comment is string && data.comment.size() >= 3 && data.comment.size() <= 1500 &&
+             data.status in ['visible', 'flagged', 'hidden'] &&
+             data.reportCount is int && data.reportCount >= 0;
+    }
+
+    function isValidReport(data) {
+      return data.targetType in ['app', 'review'] &&
+             isValidId(data.targetId) &&
+             isValidId(data.appId) &&
+             data.reporterId is string && data.reporterId.size() > 0 && data.reporterId.size() <= 128 &&
+             data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 100 &&
+             data.details is string && data.details.size() >= 5 && data.details.size() <= 1500 &&
+             data.status in ['open', 'resolved', 'dismissed'] &&
+             (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 500));
+    }
+
+    function isValidDownload(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             isValidId(data.appId) &&
+             data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80 &&
+             data.packageName is string && data.packageName.size() >= 3 && data.packageName.size() <= 160 &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
+             data.versionCode is int && data.versionCode >= 1 &&
+             data.appSizeBytes is int && data.appSizeBytes > 0 &&
+             data.sha256 is string && data.sha256.size() == 64 &&
+             data.verified is bool &&
+             (!('localFilePath' in data) || (data.localFilePath is string && data.localFilePath.size() <= 500)) &&
+             data.status in ['completed', 'failed'];
+    }
+
+    function isValidNotification(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 500 &&
+             data.type in ['upload_submitted', 'app_approved', 'app_rejected', 'app_update', 'account_alert'] &&
+             (!('relatedAppId' in data) || (data.relatedAppId is string && data.relatedAppId.size() <= 128)) &&
+             data.read is bool;
+    }
+
+    function isValidAdminSettings(data) {
+      return data.maxApkSizeMb is int && data.maxApkSizeMb >= 10 && data.maxApkSizeMb <= 500 &&
+             data.requirePhoneVerification is bool &&
+             data.maintenanceMode is bool &&
+             (!('featuredBannerTitle' in data) || (data.featuredBannerTitle is string && data.featuredBannerTitle.size() <= 120)) &&
+             (!('featuredBannerSubtitle' in data) || (data.featuredBannerSubtitle is string && data.featuredBannerSubtitle.size() <= 240)) &&
+             data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 128 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isVerifiedPublisher(uid) {
+      let u = get(/databases/$(database)/documents/users/$(uid)).data;
+      return u.suspended == false &&
+             u.profileCompleted == true &&
+             u.username is string &&
+             u.username.size() >= 3;
+    }
+
+    function isActiveUser(uid) {
+      let u = get(/databases/$(database)/documents/users/$(uid)).data;
+      return u.suspended == false;
+    }
+
+    // --- COLLECTIONS ---
+
+    // 1. Users (PII isolated to owner & admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == userId &&
+                       incoming().suspended == false &&
+                       incoming().verifiedBadge == false &&
+                       incoming().role == 'user' &&
+                       (!('phoneVerified' in incoming()) || incoming().phoneVerified == false) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'username', 'usernameLower', 'email',
+                         'profileCompleted', 'verifiedBadge', 'suspended', 'role', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'username', 'usernameLower', 'email',
+                         'photoUrl', 'developerBio', 'phoneNumber', 'phoneVerified',
+                         'profileCompleted', 'verifiedBadge', 'suspended', 'role',
+                         'savedAppIds', 'totalDownloads', 'uploadedCount', 'fcmToken',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       hasValidServerTimestamps(incoming()) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isValidId(userId) &&
+                       isSignedIn() &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           incoming().suspended == existing().suspended &&
+                           incoming().verifiedBadge == existing().verifiedBadge &&
+                           incoming().role == existing().role &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'username', 'usernameLower', 'developerBio', 'photoUrl',
+                             'profileCompleted', 'savedAppIds', 'fcmToken', 'uploadedCount', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // User Downloads Subcollection
+      match /downloads/{downloadId} {
+        allow get: if isValidId(downloadId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) &&
+                         isValidId(downloadId) &&
+                         incoming().userId == userId &&
+                         hasValidServerTimestamps(incoming()) &&
+                         isValidDownload(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(downloadId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidDownload(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'verified', 'localFilePath', 'status', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      // User Notifications Subcollection
+      match /notifications/{notificationId} {
+        allow get: if isValidId(notificationId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(notificationId) &&
+                         isSignedIn() &&
+                         incoming().userId == userId &&
+                         hasValidServerTimestamps(incoming()) &&
+                         isValidNotification(incoming()) &&
+                         (
+                           isAdmin() ||
+                           (isOwner(userId) && incoming().type == 'upload_submitted')
+                         );
+        allow update: if isValidId(notificationId) &&
+                         isSignedIn() &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidNotification(incoming()) &&
+                         (
+                           isAdmin() ||
+                           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']))
+                         );
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    // 1b. Public Unique Usernames Directory (Uniqueness + Creator Search, NO PII)
+    match /usernames/{usernameLower} {
+      allow get: if usernameLower.matches('^[a-z0-9_]{3,30}$');
+      allow list: if true;
+
+      allow create: if isSignedIn() &&
+                       usernameLower.matches('^[a-z0-9_]{3,30}$') &&
+                       !exists(/databases/$(database)/documents/usernames/$(usernameLower)) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().usernameLower == usernameLower &&
+                       (
+                         incoming().verifiedBadge == false ||
+                         (
+                           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verifiedBadge == incoming().verifiedBadge
+                         )
+                       ) &&
+                       incoming().suspended == false &&
+                       incoming().keys().hasAll([
+                         'userId', 'username', 'usernameLower', 'displayName',
+                         'verifiedBadge', 'suspended', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'username', 'usernameLower', 'displayName',
+                         'photoUrl', 'developerBio', 'verifiedBadge', 'suspended',
+                         'uploadedCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       hasValidServerTimestamps(incoming()) &&
+                       isValidPublicCreator(incoming());
+
+      allow update: if isSignedIn() &&
+                       usernameLower.matches('^[a-z0-9_]{3,30}$') &&
+                       incoming().userId == existing().userId &&
+                       incoming().usernameLower == existing().usernameLower &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidPublicCreator(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().verifiedBadge == existing().verifiedBadge &&
+                           incoming().suspended == existing().suspended &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'username', 'displayName', 'photoUrl', 'developerBio', 'uploadedCount', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+    }
+
+    // 2. Admins Registry
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 3. Categories (Public read, Admin write)
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create: if isValidId(categoryId) &&
+                       isAdmin() &&
+                       hasValidServerTimestamps(incoming()) &&
+                       isValidCategory(incoming());
+      allow update: if isValidId(categoryId) &&
+                       isAdmin() &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidCategory(incoming());
+      allow delete: if isValidId(categoryId) && isAdmin();
+    }
+
+    // 4. Applications (Public read ONLY for approved; owner & admin can read all states)
+    match /applications/{appId} {
+      allow get: if isValidId(appId) && (
+        existing().status == 'approved' ||
+        (isSignedIn() && (existing().uploaderId == request.auth.uid || isAdmin()))
+      );
+      allow list: if existing().status == 'approved' ||
+                     (isSignedIn() && (existing().uploaderId == request.auth.uid || isAdmin()));
+
+      allow create: if isSignedIn() &&
+                       isValidId(appId) &&
+                       incoming().uploaderId == request.auth.uid &&
+                       (incoming().status == 'pending' || (isAdmin() && incoming().status == 'approved')) &&
+                       incoming().featured == false &&
+                       incoming().downloadCount == 0 &&
+                       incoming().trendingScore == 0 &&
+                       incoming().averageRating == 0 &&
+                       incoming().reviewCount == 0 &&
+                       hasValidServerTimestamps(incoming()) &&
+                       isValidApplication(incoming()) &&
+                       (isAdmin() || isVerifiedPublisher(request.auth.uid));
+
+      allow update: if isSignedIn() &&
+                       isValidId(appId) &&
+                       isValidApplication(incoming()) &&
+                       incoming().uploaderId == existing().uploaderId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         // Tier 1: Admin moderation (approve, reject, block, remove, feature)
+                         isAdmin() ||
+                         // Tier 2: Uploader updates/resubmits own non-blocked listing (resets to pending review)
+                         (
+                           existing().uploaderId == request.auth.uid &&
+                           !(existing().status in ['blocked', 'removed']) &&
+                           incoming().status == 'pending' &&
+                           incoming().featured == existing().featured &&
+                           incoming().downloadCount == existing().downloadCount &&
+                           incoming().trendingScore == existing().trendingScore &&
+                           incoming().averageRating == existing().averageRating &&
+                           incoming().reviewCount == existing().reviewCount &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'shortDescription', 'fullDescription', 'category',
+                             'versionName', 'versionCode', 'whatsNew', 'developerName',
+                             'uploaderUsername', 'appSizeBytes', 'minAndroidVersion', 'minSdk',
+                             'iconUrl', 'screenshotUrls', 'apkUrl', 'apkSha256',
+                             'securityCheckSummary', 'status', 'updatedAt'
+                           ]) &&
+                           isVerifiedPublisher(request.auth.uid)
+                         ) ||
+                         // Tier 3: Signed-in user records a download on an approved listing
+                         (
+                           existing().status == 'approved' &&
+                           incoming().status == existing().status &&
+                           incoming().downloadCount == existing().downloadCount + 1 &&
+                           incoming().trendingScore >= existing().trendingScore &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'downloadCount', 'trendingScore', 'updatedAt'
+                           ])
+                         ) ||
+                         // Tier 4: Signed-in user updates aggregate rating stats on approved listing
+                         (
+                           existing().status == 'approved' &&
+                           incoming().status == existing().status &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'averageRating', 'reviewCount', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isValidId(appId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().uploaderId == request.auth.uid && existing().status == 'pending')
+      );
+    }
+
+    // 5. Reviews (One per user per app enforced via deterministic ID appId_userId)
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (
+        existing().status == 'visible' ||
+        (isSignedIn() && (existing().userId == request.auth.uid || isAdmin()))
+      );
+      allow list: if existing().status == 'visible' ||
+                     (isSignedIn() && (existing().userId == request.auth.uid || isAdmin()));
+
+      allow create: if isSignedIn() &&
+                       isValidId(reviewId) &&
+                       reviewId == (incoming().appId + '_' + request.auth.uid) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'visible' &&
+                       incoming().reportCount == 0 &&
+                       hasValidServerTimestamps(incoming()) &&
+                       isValidReview(incoming()) &&
+                       isActiveUser(request.auth.uid) &&
+                       exists(/databases/$(database)/documents/applications/$(incoming().appId));
+
+      allow update: if isSignedIn() &&
+                       isValidId(reviewId) &&
+                       isValidReview(incoming()) &&
+                       incoming().appId == existing().appId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().status == existing().status &&
+                           incoming().reportCount == existing().reportCount &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'rating', 'comment', 'username', 'userPhotoUrl', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           existing().userId != request.auth.uid &&
+                           incoming().rating == existing().rating &&
+                           incoming().comment == existing().comment &&
+                           incoming().reportCount == existing().reportCount + 1 &&
+                           incoming().status in ['visible', 'flagged'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'reportCount', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isValidId(reviewId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().userId == request.auth.uid)
+      );
+    }
+
+    // 6. Reports (Reporter & Admin only)
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (
+        existing().reporterId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().reporterId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().status == 'open' &&
+                       hasValidServerTimestamps(incoming()) &&
+                       isValidReport(incoming());
+
+      allow update: if isValidId(reportId) &&
+                       isAdmin() &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidReport(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'resolutionNote', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // 7. Admin Settings
+    match /admin_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if isAdmin();
+      allow create, update: if isValidId(settingId) &&
+                               isAdmin() &&
+                               isValidAdminSettings(incoming());
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // 8. Cloud Firestore Media Blobs (Icons, Screenshots & Avatars when Firebase Storage is unavailable)
+    match /app_media/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(mediaId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().contentType in ['image/png', 'image/jpeg', 'image/webp'] &&
+                       incoming().data is bytes &&
+                       incoming().data.size() > 0 &&
+                       incoming().data.size() <= 750000 &&
+                       incoming().keys().hasAll(['ownerId', 'contentType', 'data', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'contentType', 'data', 'createdAt', 'updatedAt']) &&
+                       hasValidServerTimestamps(incoming());
+
+      allow update: if false;
+      allow delete: if isValidId(mediaId) && (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
+    }
+
+    // 9. Cloud Firestore Chunked APK Packages (Fallback when Firebase Storage is unavailable)
+    match /apk_packages/{packageAppId} {
+      allow get: if isValidId(packageAppId);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(packageAppId) &&
+                       incoming().uploaderId == request.auth.uid &&
+                       incoming().totalChunks is int && incoming().totalChunks >= 1 && incoming().totalChunks <= 160 &&
+                       incoming().totalBytes is int && incoming().totalBytes > 0 && incoming().totalBytes <= 104857600 &&
+                       incoming().sha256 is string && incoming().sha256.size() == 64 &&
+                       incoming().keys().hasAll(['uploaderId', 'totalChunks', 'totalBytes', 'sha256', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uploaderId', 'totalChunks', 'totalBytes', 'sha256', 'createdAt', 'updatedAt']) &&
+                       hasValidServerTimestamps(incoming());
+
+      allow update: if false;
+      allow delete: if isValidId(packageAppId) && (isAdmin() || (isSignedIn() && existing().uploaderId == request.auth.uid));
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(packageAppId) && isValidId(chunkId);
+        allow list: if isValidId(packageAppId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(packageAppId) &&
+                         isValidId(chunkId) &&
+                         incoming().uploaderId == request.auth.uid &&
+                         incoming().chunkIndex is int && incoming().chunkIndex >= 0 && incoming().chunkIndex < 160 &&
+                         incoming().data is bytes &&
+                         incoming().data.size() > 0 &&
+                         incoming().data.size() <= 750000 &&
+                         incoming().keys().hasAll(['uploaderId', 'chunkIndex', 'data', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['uploaderId', 'chunkIndex', 'data', 'createdAt', 'updatedAt']) &&
+                         hasValidServerTimestamps(incoming());
+
+        allow update: if false;
+        allow delete: if isValidId(packageAppId) && isValidId(chunkId) && (
+          isAdmin() || (isSignedIn() && existing().uploaderId == request.auth.uid)
+        );
+      }
+    }
+  }
+}

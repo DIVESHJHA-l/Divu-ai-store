@@ -1,0 +1,6 @@
+{
+  "name": "divu स्टोर्स",
+  "description": "Modern Android APK marketplace for discovering, downloading, installing, and publishing Android apps.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
