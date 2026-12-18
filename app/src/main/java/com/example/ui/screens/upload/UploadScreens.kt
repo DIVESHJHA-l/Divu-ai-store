@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +51,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -76,15 +78,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.model.ApkUpdateRequest
 import com.example.model.AppCategory
 import com.example.model.AppStatus
 import com.example.model.ApplicationListing
 import com.example.model.MarketplaceConstants
 import com.example.model.UiState
+import com.example.model.UpdateApprovalStatus
 import com.example.model.UserProfile
 import com.example.ui.components.AppIconThumb
 import com.example.ui.components.AppStatusBadge
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.UpdateStatusBadge
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.CrimsonContainer
 import com.example.ui.theme.EmeraldContainer
@@ -92,9 +97,13 @@ import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.VioletGlow
 import com.example.ui.theme.VioletPrimary
 import com.example.util.ApkParser
+import com.example.viewmodel.UpdateApkDraft
 import com.example.viewmodel.UploadDraft
 import com.example.viewmodel.UploadProgressState
 import com.example.viewmodel.UploadStage
+import com.google.firebase.Timestamp
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 // 11. APK UPLOAD SCREEN
 @OptIn(ExperimentalMaterial3Api::class)
@@ -688,11 +697,14 @@ fun UploadProgressScreen(
 @Composable
 fun MyUploadsScreen(
     uploadsState: UiState<List<ApplicationListing>>,
+    updateRequestsState: UiState<List<ApkUpdateRequest>> = UiState.Success(emptyList()),
     onAppClick: (String) -> Unit,
+    onUpdateApkClick: (ApplicationListing) -> Unit = {},
     onNewUploadClick: () -> Unit,
     onBack: () -> Unit
 ) {
     var selectedFilter by remember { mutableStateOf<AppStatus?>(null) }
+    val updateRequests = (updateRequestsState as? UiState.Success)?.data ?: emptyList()
 
     Scaffold(
         topBar = {
@@ -772,6 +784,20 @@ fun MyUploadsScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(list, key = { it.id }) { app ->
+                                val latestReq = updateRequests.firstOrNull { it.appId == app.id }
+                                val effectiveUpdateStatus: UpdateApprovalStatus? =
+                                    latestReq?.approvalStatus
+                                        ?: app.latestUpdateStatus.takeIf { it.isNotBlank() }?.let {
+                                            UpdateApprovalStatus.fromRaw(it)
+                                        }
+                                val hasPendingUpdate = effectiveUpdateStatus == UpdateApprovalStatus.PENDING
+                                val updateRejectionReason = when {
+                                    effectiveUpdateStatus == UpdateApprovalStatus.REJECTED ->
+                                        latestReq?.rejectionReason?.ifBlank { app.latestUpdateRejectionReason }
+                                            ?: app.latestUpdateRejectionReason
+                                    else -> ""
+                                }
+
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -788,19 +814,99 @@ fun MyUploadsScreen(
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(app.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                                Text("v${app.versionName} • ${app.packageName}", style = MaterialTheme.typography.labelSmall)
+                                                Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             AppStatusBadge(app.appStatus)
                                         }
+
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Current Version: v${app.versionName} (${app.versionCode})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Last Updated: ${formatUploadDate(app.updatedAt ?: app.createdAt)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (latestReq != null) {
+                                                    "Update Status (v${latestReq.newVersionName}):"
+                                                } else {
+                                                    "Update Status:"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (effectiveUpdateStatus != null) {
+                                                UpdateStatusBadge(effectiveUpdateStatus)
+                                            } else {
+                                                Text(
+                                                    text = "No updates submitted",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+
                                         if (app.rejectionReason.isNotBlank()) {
                                             Surface(color = CrimsonContainer, shape = MaterialTheme.shapes.small) {
                                                 Text(
                                                     text = "Review Note: ${app.rejectionReason}",
                                                     color = CrimsonAlert,
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    modifier = Modifier.padding(10.dp)
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(10.dp)
                                                 )
                                             }
+                                        }
+
+                                        if (updateRejectionReason.isNotBlank()) {
+                                            Surface(color = CrimsonContainer, shape = MaterialTheme.shapes.small) {
+                                                Text(
+                                                    text = "Update Rejected: $updateRejectionReason",
+                                                    color = CrimsonAlert,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(10.dp)
+                                                )
+                                            }
+                                        }
+
+                                        val canStartUpdate = app.appStatus == AppStatus.APPROVED && !hasPendingUpdate
+                                        val updateButtonText = when {
+                                            hasPendingUpdate -> "Update Pending Admin Approval"
+                                            app.appStatus == AppStatus.APPROVED -> "Update APK"
+                                            else -> "Update Unavailable (${app.appStatus.label})"
+                                        }
+                                        Button(
+                                            onClick = { onUpdateApkClick(app) },
+                                            enabled = canStartUpdate,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("update_apk_button_${app.id}"),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = VioletPrimary
+                                            )
+                                        ) {
+                                            Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(updateButtonText)
                                         }
                                     }
                                 }
@@ -811,6 +917,404 @@ fun MyUploadsScreen(
             }
         }
     }
+}
+
+// 14B. APK UPDATE SCREEN (Uploader submits new APK version for mandatory admin approval)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ApkUpdateScreen(
+    app: ApplicationListing?,
+    currentUserId: String?,
+    hasPendingUpdate: Boolean,
+    draft: UpdateApkDraft,
+    progressState: UploadProgressState,
+    onUpdateDraft: ((UpdateApkDraft) -> UpdateApkDraft) -> Unit,
+    onPickApkUri: (Uri, ApplicationListing) -> Unit,
+    onSubmitUpdate: () -> Unit,
+    onCancelUpload: () -> Unit,
+    onViewMyUploads: () -> Unit,
+    onBack: () -> Unit
+) {
+    val apkPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && app != null) {
+            onPickApkUri(uri, app)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Update APK") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        if (app == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = VioletPrimary)
+            }
+            return@Scaffold
+        }
+
+        if (currentUserId == null || app.uploaderId != currentUserId) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                EmptyStateCard(
+                    icon = Icons.Default.Lock,
+                    title = "Unauthorized",
+                    subtitle = "Only the original uploader (@${app.uploaderUsername}) can submit updates for ${app.name}.",
+                    actionLabel = "Go Back",
+                    onActionClick = onBack
+                )
+            }
+            return@Scaffold
+        }
+
+        if (progressState.stage != UploadStage.IDLE) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center
+            ) {
+                Card(
+                    modifier = Modifier
+                        .widthIn(max = 480.dp)
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        when (progressState.stage) {
+                            UploadStage.COMPLETED -> {
+                                Icon(Icons.Default.CheckCircle, contentDescription = "Update Submitted", tint = EmeraldVerified, modifier = Modifier.size(56.dp))
+                                Text(
+                                    text = "Update Submitted for Approval!",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                UpdateStatusBadge(UpdateApprovalStatus.PENDING)
+                                Text(
+                                    text = "Your new APK (${draft.newVersionName}) has been uploaded securely and sent to Admin APK Update Requests. Existing v${app.versionName} remains live until an administrator approves this update.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = onViewMyUploads,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("update_done_my_uploads_button")
+                                ) {
+                                    Text("Back to My Uploads")
+                                }
+                            }
+                            UploadStage.FAILED, UploadStage.CANCELLED -> {
+                                Icon(Icons.Default.ErrorOutline, contentDescription = "Error", tint = CrimsonAlert, modifier = Modifier.size(56.dp))
+                                Text(progressState.stage.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = progressState.errorMessage ?: "Update upload interrupted.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CrimsonAlert
+                                )
+                                Button(onClick = onSubmitUpdate, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Retry Update Submission")
+                                }
+                            }
+                            else -> {
+                                CircularProgressIndicator(color = VioletPrimary)
+                                Text(progressState.stage.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                LinearProgressIndicator(
+                                    progress = { progressState.overallProgress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(CircleShape),
+                                    color = VioletPrimary
+                                )
+                                Text(
+                                    text = "${(progressState.overallProgress * 100).toInt()}% • ${ApkParser.formatBytes(progressState.bytesTransferred)} / ${ApkParser.formatBytes(progressState.totalBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedButton(onClick = onCancelUpload, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Cancel Upload", color = CrimsonAlert)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return@Scaffold
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Target Application Info Card
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AppIconThumb(iconUrl = app.iconUrl, appName = app.name, size = 56.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(app.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Package: ${app.packageName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = "Current Approved: v${app.versionName} (Code ${app.versionCode})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VioletGlow
+                            )
+                            Text(
+                                text = "Last Updated: ${formatUploadDate(app.updatedAt ?: app.createdAt)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (app.appStatus != AppStatus.APPROVED) {
+                    EmptyStateCard(
+                        icon = Icons.Default.Block,
+                        title = "App Not Eligible for Updates",
+                        subtitle = "Only approved applications can receive APK updates. Current listing status: ${app.appStatus.label}.",
+                        actionLabel = "Go Back",
+                        onActionClick = onBack
+                    )
+                    return@Column
+                }
+
+                if (hasPendingUpdate) {
+                    EmptyStateCard(
+                        icon = Icons.Default.VerifiedUser,
+                        title = "Update Pending Admin Approval",
+                        subtitle = "An update request for ${app.name} is already awaiting review. Your existing approved v${app.versionName} remains live until moderation completes.",
+                        actionLabel = "Back to My Uploads",
+                        onActionClick = onBack
+                    )
+                    return@Column
+                }
+
+                if (app.latestUpdateStatus == UpdateApprovalStatus.REJECTED.raw && app.latestUpdateRejectionReason.isNotBlank()) {
+                    Surface(color = CrimsonContainer, shape = MaterialTheme.shapes.medium) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text(
+                                text = "Previous Update Rejected",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = CrimsonAlert
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = app.latestUpdateRejectionReason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CrimsonAlert
+                            )
+                        }
+                    }
+                }
+
+                // 1. Select New APK File
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, VioletPrimary.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Android, contentDescription = null, tint = VioletGlow)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("1. Select New APK File", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = "Must match package '${app.packageName}', use a matching signing certificate, and have Version Code > ${app.versionCode}. Admin approval is required before public release.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = {
+                                apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"))
+                            },
+                            enabled = !draft.isInspectingApk,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("update_pick_apk_button")
+                        ) {
+                            if (draft.isInspectingApk) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Validating APK...")
+                            } else {
+                                Icon(Icons.Default.FileOpen, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (draft.parsedApk == null) "Select New APK File" else "Choose Different APK")
+                            }
+                        }
+
+                        if (draft.inspectionError != null) {
+                            Surface(color = CrimsonContainer, shape = MaterialTheme.shapes.small) {
+                                Text(
+                                    text = draft.inspectionError,
+                                    color = CrimsonAlert,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp)
+                                )
+                            }
+                        }
+
+                        draft.parsedApk?.let { meta ->
+                            Surface(
+                                color = EmeraldContainer,
+                                shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(1.dp, EmeraldVerified.copy(alpha = 0.5f))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("Compatible Update APK Verified", color = EmeraldVerified, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("Package: ${meta.packageName} (Matched)", style = MaterialTheme.typography.labelSmall)
+                                    Text("Version: ${app.versionName} (${app.versionCode}) → ${meta.versionName} (${meta.versionCode})", style = MaterialTheme.typography.labelSmall)
+                                    Text("Size: ${ApkParser.formatBytes(meta.fileSizeBytes)}", style = MaterialTheme.typography.labelSmall)
+                                    Text("SHA-256: ${meta.sha256.take(24)}...", style = MaterialTheme.typography.labelSmall)
+                                    Text("Signing Cert: ${meta.signingCertSha256.take(24)}...", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = draft.externalApkUrl,
+                            onValueChange = { v -> onUpdateDraft { it.copy(externalApkUrl = v) } },
+                            label = { Text("Optional Direct APK URL (https://...)") },
+                            placeholder = { Text("https://example.com/releases/app-v2.apk") },
+                            supportingText = {
+                                Text("Leave blank to upload securely to Cloud Database (up to 100 MB).")
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                // 2, 3, 4. New Version Name, Version Code & Update Notes
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("2. Release Details", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = draft.newVersionName,
+                            onValueChange = { v -> onUpdateDraft { it.copy(newVersionName = v.take(40)) } },
+                            label = { Text("New Version Name *") },
+                            placeholder = { Text("e.g. 2.0.0") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("update_version_name_input")
+                        )
+                        OutlinedTextField(
+                            value = draft.newVersionCode,
+                            onValueChange = { v ->
+                                onUpdateDraft { it.copy(newVersionCode = v.filter { ch -> ch.isDigit() }.take(10)) }
+                            },
+                            label = { Text("New Version Code (must be > ${app.versionCode}) *") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("update_version_code_input")
+                        )
+                        OutlinedTextField(
+                            value = draft.updateNotes,
+                            onValueChange = { v -> onUpdateDraft { it.copy(updateNotes = v.take(1500)) } },
+                            label = { Text("What's New / Update Notes (min 3 chars) *") },
+                            placeholder = { Text("Describe bug fixes, security improvements, and new features...") },
+                            minLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("update_notes_input")
+                        )
+                    }
+                }
+
+                if (draft.parsedApk != null && draft.formValidationError != null) {
+                    Text(
+                        text = draft.formValidationError!!,
+                        color = CrimsonAlert,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                // 5. Submit Update Button
+                Button(
+                    onClick = onSubmitUpdate,
+                    enabled = draft.isReadyToSubmit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("update_submit_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = VioletPrimary)
+                ) {
+                    Icon(Icons.Default.CloudUpload, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Submit Update")
+                }
+            }
+        }
+    }
+}
+
+private fun formatUploadDate(ts: Timestamp?): String {
+    if (ts == null) return "Recently"
+    val fmt = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault())
+    return fmt.format(ts.toDate())
 }
 
 @Composable

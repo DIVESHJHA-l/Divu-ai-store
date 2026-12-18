@@ -7,15 +7,18 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.MarketplaceRepository
 import com.example.data.firebase.StorageRepository
 import com.example.data.firebase.unwrapFirestoreMessage
+import com.example.model.ApkUpdateRequest
 import com.example.model.AppReview
 import com.example.model.AppStatus
 import com.example.model.ApplicationListing
 import com.example.model.DownloadRecord
 import com.example.model.ParsedApkMetadata
 import com.example.model.UiState
+import com.example.model.UpdateApprovalStatus
 import com.example.model.UserNotification
 import com.example.model.UserProfile
 import com.example.util.ApkParser
+import com.example.util.ApkUpdateValidator
 import com.example.util.NotificationHelper
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -87,6 +90,52 @@ data class UploadProgressState(
     val errorMessage: String? = null
 )
 
+data class UpdateApkDraft(
+    val targetApp: ApplicationListing? = null,
+    val apkFile: File? = null,
+    val parsedApk: ParsedApkMetadata? = null,
+    val newVersionName: String = "",
+    val newVersionCode: String = "",
+    val updateNotes: String = "",
+    val externalApkUrl: String = "",
+    val isInspectingApk: Boolean = false,
+    val inspectionError: String? = null
+) {
+    val parsedVersionCodeLong: Long?
+        get() = newVersionCode.toLongOrNull()
+
+    val formValidationError: String?
+        get() {
+            val app = targetApp ?: return "Target application not loaded."
+            val parsed = parsedApk ?: return null
+            val vCode = parsedVersionCodeLong ?: return "Enter a valid numeric Version Code."
+            return when (
+                val res = ApkUpdateValidator.validateNewApkForApp(
+                    originalApp = app,
+                    uploaderId = app.uploaderId,
+                    parsedApk = parsed,
+                    submittedVersionName = newVersionName,
+                    submittedVersionCode = vCode,
+                    updateNotes = updateNotes,
+                    hasPendingUpdate = false
+                )
+            ) {
+                ApkUpdateValidator.ValidationResult.Valid -> null
+                is ApkUpdateValidator.ValidationResult.Invalid -> res.reason
+            }
+        }
+
+    val isReadyToSubmit: Boolean
+        get() = targetApp != null &&
+            apkFile != null &&
+            parsedApk != null &&
+            inspectionError == null &&
+            formValidationError == null &&
+            newVersionName.trim().isNotEmpty() &&
+            (parsedVersionCodeLong ?: 0L) > (targetApp?.versionCode ?: 0L) &&
+            updateNotes.trim().length >= 3
+}
+
 class UserSessionViewModel(
     private val firebaseUser: FirebaseUser,
     private val repository: MarketplaceRepository,
@@ -155,14 +204,30 @@ class UserSessionViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
+    val myUpdateRequestsState: StateFlow<UiState<List<ApkUpdateRequest>>> = repository.observeMyUpdateRequests(userId)
+        .map<List<ApkUpdateRequest>, UiState<List<ApkUpdateRequest>>> { UiState.Success(it) }
+        .catch { error ->
+            val root = unwrapOrThrow(error)
+            emit(UiState.Error(root.unwrapFirestoreMessage("Failed to load APK update requests")))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
     private val _uploadDraft = MutableStateFlow(UploadDraft())
     val uploadDraft: StateFlow<UploadDraft> = _uploadDraft.asStateFlow()
 
     private val _uploadProgress = MutableStateFlow(UploadProgressState())
     val uploadProgress: StateFlow<UploadProgressState> = _uploadProgress.asStateFlow()
 
+    private val _updateDraft = MutableStateFlow(UpdateApkDraft())
+    val updateDraft: StateFlow<UpdateApkDraft> = _updateDraft.asStateFlow()
+
+    private val _updateProgress = MutableStateFlow(UploadProgressState())
+    val updateProgress: StateFlow<UploadProgressState> = _updateProgress.asStateFlow()
+
     private var activeUploadJob: Job? = null
     private var activeStorageTask: UploadTask? = null
+    private var activeUpdateJob: Job? = null
+    private var activeUpdateStorageTask: UploadTask? = null
 
     init {
         retryProfileSync()
@@ -422,6 +487,7 @@ class UserSessionViewModel(
                     screenshotUrls = screenshotUrls,
                     apkUrl = apkUrl,
                     apkSha256 = parsed.sha256,
+                    signingCertSha256 = parsed.signingCertSha256,
                     securityCheckSummary = parsed.securitySummary,
                     status = if (_isAdmin.value) AppStatus.APPROVED.raw else AppStatus.PENDING.raw
                 )
@@ -470,6 +536,239 @@ class UserSessionViewModel(
     fun resetUploadDraft() {
         _uploadDraft.value = UploadDraft()
         _uploadProgress.value = UploadProgressState()
+    }
+
+    // --- APK UPDATE DRAFT & SUBMISSION ---
+
+    fun prepareApkUpdate(app: ApplicationListing, forceReset: Boolean = false) {
+        val currentTargetId = _updateDraft.value.targetApp?.id
+        if (forceReset || currentTargetId != app.id) {
+            activeUpdateStorageTask?.cancel()
+            activeUpdateJob?.cancel()
+            _updateDraft.value = UpdateApkDraft(targetApp = app)
+            _updateProgress.value = UploadProgressState()
+        }
+    }
+
+    fun updateUpdateDraft(transform: (UpdateApkDraft) -> UpdateApkDraft) {
+        _updateDraft.value = transform(_updateDraft.value)
+    }
+
+    fun inspectUpdateApkUri(context: Context, uri: Uri, targetApp: ApplicationListing) {
+        viewModelScope.launch {
+            _updateDraft.value = _updateDraft.value.copy(
+                targetApp = targetApp,
+                isInspectingApk = true,
+                inspectionError = null
+            )
+            val myUpdates = (myUpdateRequestsState.value as? UiState.Success)?.data ?: emptyList()
+            val hasPending = myUpdates.any {
+                it.appId == targetApp.id && it.approvalStatus == UpdateApprovalStatus.PENDING
+            }
+            ApkParser.inspectApkUri(context, uri).fold(
+                onSuccess = { (file, meta) ->
+                    when (
+                        val validation = ApkUpdateValidator.validateNewApkForApp(
+                            originalApp = targetApp,
+                            uploaderId = userId,
+                            parsedApk = meta,
+                            submittedVersionName = meta.versionName,
+                            submittedVersionCode = meta.versionCode,
+                            updateNotes = "Compatibility verification check",
+                            hasPendingUpdate = hasPending
+                        )
+                    ) {
+                        ApkUpdateValidator.ValidationResult.Valid -> {
+                            _updateDraft.value = _updateDraft.value.copy(
+                                targetApp = targetApp,
+                                apkFile = file,
+                                parsedApk = meta,
+                                newVersionName = meta.versionName.take(40),
+                                newVersionCode = meta.versionCode.toString(),
+                                isInspectingApk = false,
+                                inspectionError = null
+                            )
+                        }
+                        is ApkUpdateValidator.ValidationResult.Invalid -> {
+                            runCatching { file.delete() }
+                            _updateDraft.value = _updateDraft.value.copy(
+                                targetApp = targetApp,
+                                apkFile = null,
+                                parsedApk = null,
+                                isInspectingApk = false,
+                                inspectionError = validation.reason
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _updateDraft.value = _updateDraft.value.copy(
+                        targetApp = targetApp,
+                        apkFile = null,
+                        parsedApk = null,
+                        isInspectingApk = false,
+                        inspectionError = err.localizedMessage ?: "Invalid APK file."
+                    )
+                }
+            )
+        }
+    }
+
+    fun submitApkUpdate(context: Context) {
+        val draft = _updateDraft.value
+        val app = draft.targetApp
+        val apkFile = draft.apkFile
+        val parsed = draft.parsedApk
+        if (app == null || apkFile == null || parsed == null) {
+            _messages.tryEmit("Please select a compatible update APK first.")
+            return
+        }
+        val submittedCode = draft.newVersionCode.toLongOrNull() ?: parsed.versionCode
+        val cleanExternalUrl = draft.externalApkUrl.trim()
+        if (cleanExternalUrl.isNotBlank() &&
+            !cleanExternalUrl.startsWith("https://", ignoreCase = true) &&
+            !cleanExternalUrl.startsWith("http://", ignoreCase = true)
+        ) {
+            _messages.tryEmit("Direct APK URL must start with https:// or http:// (or leave blank).")
+            return
+        }
+
+        val myUpdates = (myUpdateRequestsState.value as? UiState.Success)?.data ?: emptyList()
+        val hasPendingLocal = myUpdates.any {
+            it.appId == app.id && it.approvalStatus == UpdateApprovalStatus.PENDING
+        }
+
+        val validation = ApkUpdateValidator.validateNewApkForApp(
+            originalApp = app,
+            uploaderId = userId,
+            parsedApk = parsed,
+            submittedVersionName = draft.newVersionName,
+            submittedVersionCode = submittedCode,
+            updateNotes = draft.updateNotes,
+            hasPendingUpdate = hasPendingLocal
+        )
+        if (validation is ApkUpdateValidator.ValidationResult.Invalid) {
+            _messages.tryEmit(validation.reason)
+            return
+        }
+
+        activeUpdateJob?.cancel()
+        val reqId = "upd_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+
+        activeUpdateJob = viewModelScope.launch {
+            try {
+                _updateProgress.value = UploadProgressState(
+                    stage = UploadStage.VALIDATING,
+                    overallProgress = 0.08f,
+                    totalBytes = parsed.fileSizeBytes
+                )
+
+                if (repository.hasPendingUpdateForApp(app.id, userId)) {
+                    throw IllegalStateException("An update is already pending admin approval for ${app.name}.")
+                }
+
+                _updateProgress.value = _updateProgress.value.copy(
+                    stage = UploadStage.UPLOADING_APK,
+                    overallProgress = 0.18f
+                )
+
+                // Upload update binary under isolated package ID `reqId` so live approved APK stays untouched
+                val newApkUrl = if (cleanExternalUrl.isNotBlank()) {
+                    cleanExternalUrl
+                } else {
+                    storageRepository.uploadApkPackage(
+                        appId = reqId,
+                        storagePath = "apps/$userId/${app.id}/updates/${reqId}_${parsed.packageName}_v${submittedCode}.apk",
+                        apkFile = apkFile,
+                        sha256 = parsed.sha256,
+                        onTaskCreated = { task -> activeUpdateStorageTask = task },
+                        onProgress = { transferred, total ->
+                            val frac = if (total > 0L) transferred.toFloat() / total.toFloat() else 0f
+                            _updateProgress.value = _updateProgress.value.copy(
+                                overallProgress = 0.18f + (frac * 0.70f),
+                                bytesTransferred = transferred,
+                                totalBytes = total
+                            )
+                        }
+                    ).getOrThrow()
+                }
+
+                _updateProgress.value = _updateProgress.value.copy(
+                    stage = UploadStage.SUBMITTING,
+                    overallProgress = 0.94f
+                )
+
+                val profile = (profileState.value as? UiState.Success)?.data
+                val updateReq = ApkUpdateRequest(
+                    id = reqId,
+                    appId = app.id,
+                    appName = app.name,
+                    packageName = app.packageName,
+                    appIconUrl = app.iconUrl,
+                    uploaderId = userId,
+                    uploaderName = profile?.effectiveName?.ifBlank { app.uploaderName } ?: app.uploaderName,
+                    uploaderUsername = profile?.username?.ifBlank { app.uploaderUsername } ?: app.uploaderUsername,
+                    uploaderEmail = profile?.email?.ifBlank { firebaseUser.email ?: "" } ?: (firebaseUser.email ?: ""),
+                    previousVersionName = app.versionName,
+                    previousVersionCode = app.versionCode,
+                    previousApkUrl = app.apkUrl,
+                    newVersionName = draft.newVersionName.trim(),
+                    newVersionCode = submittedCode,
+                    apkUrl = newApkUrl,
+                    apkSha256 = parsed.sha256,
+                    appSizeBytes = parsed.fileSizeBytes,
+                    minSdk = parsed.minSdk.toLong(),
+                    minAndroidVersion = parsed.minAndroidVersion,
+                    signingCertSha256 = parsed.signingCertSha256,
+                    securityCheckSummary = parsed.securitySummary,
+                    updateNotes = draft.updateNotes.trim(),
+                    status = UpdateApprovalStatus.PENDING.raw
+                )
+
+                repository.submitApkUpdateRequest(updateReq).getOrThrow()
+
+                _updateProgress.value = UploadProgressState(
+                    stage = UploadStage.COMPLETED,
+                    overallProgress = 1f,
+                    bytesTransferred = parsed.fileSizeBytes,
+                    totalBytes = parsed.fileSizeBytes,
+                    submittedAppId = reqId,
+                    isPublishedLive = false
+                )
+
+                NotificationHelper.showNotification(
+                    context = context,
+                    channelId = NotificationHelper.CHANNEL_MARKETPLACE,
+                    notificationId = reqId.hashCode(),
+                    title = "Update Submitted: ${app.name}",
+                    body = "v${draft.newVersionName.trim()} is pending admin approval. Existing v${app.versionName} remains live."
+                )
+            } catch (e: CancellationException) {
+                _updateProgress.value = _updateProgress.value.copy(
+                    stage = UploadStage.CANCELLED,
+                    errorMessage = "APK update upload cancelled."
+                )
+            } catch (e: Exception) {
+                _updateProgress.value = _updateProgress.value.copy(
+                    stage = UploadStage.FAILED,
+                    errorMessage = e.localizedMessage ?: "Failed to submit APK update."
+                )
+            }
+        }
+    }
+
+    fun cancelApkUpdate() {
+        activeUpdateStorageTask?.cancel()
+        activeUpdateJob?.cancel()
+        _updateProgress.value = _updateProgress.value.copy(
+            stage = UploadStage.CANCELLED,
+            errorMessage = "Update upload cancelled by user."
+        )
+    }
+
+    fun resetUpdateDraft() {
+        _updateDraft.value = UpdateApkDraft()
+        _updateProgress.value = UploadProgressState()
     }
 
     // --- REVIEWS, REPORTS & NOTIFICATIONS ---

@@ -491,3 +491,208 @@ test("Cloud Firestore media & chunked APK packages enforce auth, owner spoofing 
     })
   );
 });
+
+test("APK Update Requests: only owner submits valid higher-version same-package update; pending protects live APK; admin approves/rejects", async () => {
+  const assert = require("node:assert/strict");
+  const certA = "c".repeat(64);
+  const certB = "d".repeat(64);
+  const oldSha = "a".repeat(64);
+  const newSha = "b".repeat(64);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set(baseUserPayload(ALICE_UID));
+    await db.collection("users").doc(BOB_UID).set(baseUserPayload(BOB_UID, { username: "bob_dev", usernameLower: "bob_dev" }));
+    await db.collection("applications").doc("app_live_1").set(
+      baseAppPayload(ALICE_UID, {
+        status: "approved",
+        versionName: "1.0.0",
+        versionCode: 1,
+        apkUrl: "firestore-apk://app_live_1",
+        apkSha256: oldSha,
+        signingCertSha256: certA,
+      })
+    );
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: BOOTSTRAP_ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  function baseUpdatePayload(overrides = {}) {
+    return {
+      appId: "app_live_1",
+      appName: "Nova Launcher Pro",
+      packageName: "com.alice.novalauncher",
+      appIconUrl: "https://example.com/icon.png",
+      uploaderId: ALICE_UID,
+      uploaderName: "Alice Dev",
+      uploaderUsername: "alice_dev",
+      uploaderEmail: "alice@example.com",
+      previousVersionName: "1.0.0",
+      previousVersionCode: 1,
+      previousApkUrl: "firestore-apk://app_live_1",
+      newVersionName: "1.1.0",
+      newVersionCode: 2,
+      apkUrl: "firestore-apk://upd_req_1",
+      apkSha256: newSha,
+      appSizeBytes: 13000000,
+      minSdk: 26,
+      minAndroidVersion: "8.0",
+      signingCertSha256: certA,
+      securityCheckSummary: "Archive & AndroidManifest.xml verified",
+      updateNotes: "Bug fixes and faster launcher drawer.",
+      status: "pending",
+      adminId: "",
+      rejectionReason: "",
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+      ...overrides,
+    };
+  }
+
+  // 1. Bob cannot submit an update for Alice's app
+  await assertFails(
+    bobDb.collection("apk_update_requests").doc("upd_bob").set(
+      baseUpdatePayload({ uploaderId: BOB_UID })
+    )
+  );
+
+  // 2. Alice cannot submit an update with a mismatched package name, lower/equal versionCode, or mismatched signing cert
+  await assertFails(
+    aliceDb.collection("apk_update_requests").doc("upd_bad_pkg").set(
+      baseUpdatePayload({ packageName: "com.evil.other" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("apk_update_requests").doc("upd_bad_ver").set(
+      baseUpdatePayload({ newVersionCode: 1 })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("apk_update_requests").doc("upd_bad_cert").set(
+      baseUpdatePayload({ signingCertSha256: certB })
+    )
+  );
+
+  // 3. Alice cannot auto-approve her own update or directly overwrite live approved apkUrl
+  await assertFails(
+    aliceDb.collection("apk_update_requests").doc("upd_self_approve").set(
+      baseUpdatePayload({ status: "approved" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("applications").doc("app_live_1").update({
+      apkUrl: "firestore-apk://upd_req_1",
+      versionCode: 2,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 4. Alice submits valid pending update request and marks latestUpdateStatus = pending on her listing
+  await assertSucceeds(
+    aliceDb.collection("apk_update_requests").doc("upd_req_1").set(baseUpdatePayload())
+  );
+  await assertSucceeds(
+    aliceDb.collection("applications").doc("app_live_1").update({
+      latestUpdateStatus: "pending",
+      latestUpdateRejectionReason: "",
+      latestUpdateRequestId: "upd_req_1",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 5. Query alignment: Alice lists own update requests, Admin lists all, guest & Bob denied, live listing still serves old v1 APK
+  await assertSucceeds(aliceDb.collection("apk_update_requests").where("uploaderId", "==", ALICE_UID).get());
+  await assertSucceeds(adminDb.collection("apk_update_requests").get());
+  await assertFails(unauthDb.collection("apk_update_requests").doc("upd_req_1").get());
+  await assertFails(bobDb.collection("apk_update_requests").doc("upd_req_1").get());
+  await assertFails(bobDb.collection("apk_update_requests").where("uploaderId", "==", ALICE_UID).get());
+  const publicDuringReview = await unauthDb.collection("applications").doc("app_live_1").get();
+  assert.equal(publicDuringReview.data().apkUrl, "firestore-apk://app_live_1");
+  assert.equal(publicDuringReview.data().versionCode, 1);
+
+  // 6. Admin rejects update request; old approved APK remains unchanged
+  await assertSucceeds(
+    adminDb.collection("apk_update_requests").doc("upd_req_1").update({
+      status: "rejected",
+      adminId: ADMIN_UID,
+      adminReviewedAt: pastDate(500),
+      rejectionReason: "Crash on startup observed.",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("applications").doc("app_live_1").update({
+      latestUpdateStatus: "rejected",
+      latestUpdateRejectionReason: "Crash on startup observed.",
+      latestUpdateRequestId: "upd_req_1",
+      updatedAt: pastDate(500),
+    })
+  );
+  const afterReject = await unauthDb.collection("applications").doc("app_live_1").get();
+  assert.equal(afterReject.data().apkUrl, "firestore-apk://app_live_1");
+  assert.equal(afterReject.data().versionCode, 1);
+
+  // 7. Alice submits corrected update v1.2.0 (code 3); Admin approves and replaces active APK while preserving listing details
+  await assertSucceeds(
+    aliceDb.collection("apk_update_requests").doc("upd_req_2").set(
+      baseUpdatePayload({
+        newVersionName: "1.2.0",
+        newVersionCode: 3,
+        apkUrl: "firestore-apk://upd_req_2",
+        updateNotes: "Fixed startup crash and improved performance.",
+      })
+    )
+  );
+  await assertSucceeds(
+    adminDb.collection("apk_update_requests").doc("upd_req_2").update({
+      status: "approved",
+      adminId: ADMIN_UID,
+      adminReviewedAt: pastDate(200),
+      rejectionReason: "",
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("applications").doc("app_live_1").update({
+      apkUrl: "firestore-apk://upd_req_2",
+      apkSha256: newSha,
+      appSizeBytes: 13000000,
+      versionName: "1.2.0",
+      versionCode: 3,
+      whatsNew: "Fixed startup crash and improved performance.",
+      latestUpdateStatus: "approved",
+      latestUpdateRejectionReason: "",
+      latestUpdateRequestId: "upd_req_2",
+      updatedAt: pastDate(200),
+    })
+  );
+  const afterApprove = await unauthDb.collection("applications").doc("app_live_1").get();
+  assert.equal(afterApprove.data().apkUrl, "firestore-apk://upd_req_2");
+  assert.equal(afterApprove.data().versionCode, 3);
+  assert.equal(afterApprove.data().versionName, "1.2.0");
+  assert.equal(afterApprove.data().name, "Nova Launcher Pro");
+  assert.equal(afterApprove.data().category, "Personalization");
+  assert.equal(afterApprove.data().status, "approved");
+
+  // 8. Bob can still download and update aggregate rating stats on the newly updated approved app (Tier 3 & Tier 4)
+  await assertSucceeds(
+    bobDb.collection("applications").doc("app_live_1").update({
+      downloadCount: 1,
+      trendingScore: 2,
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("applications").doc("app_live_1").update({
+      averageRating: 5.0,
+      reviewCount: 1,
+      updatedAt: pastDate(50),
+    })
+  );
+});

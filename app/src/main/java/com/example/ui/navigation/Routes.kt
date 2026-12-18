@@ -29,6 +29,8 @@ sealed interface AppRoute {
     @Serializable data object UploadProgress : AppRoute
     // 13. My Uploads
     @Serializable data object MyUploads : AppRoute
+    // 13B. Uploader APK Update Submission
+    @Serializable data class UpdateApk(val appId: String) : AppRoute
     // 14. Download Manager
     @Serializable data object DownloadManager : AppRoute
     // 15. Download History
@@ -47,6 +49,8 @@ sealed interface AppRoute {
     @Serializable data object AdminDashboard : AppRoute
     // 22. Admin Review Screen
     @Serializable data class AdminReview(val appId: String) : AppRoute
+    // 22B. Admin APK Update Request Review Screen
+    @Serializable data class AdminUpdateReview(val requestId: String) : AppRoute
     // 23. Settings
     @Serializable data object Settings : AppRoute
     // 24. About divu स्टोर्स

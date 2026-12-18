@@ -96,9 +96,13 @@
         "screenshotUrls": { "type": "array" },
         "apkUrl": { "type": "string" },
         "apkSha256": { "type": "string" },
+        "signingCertSha256": { "type": "string" },
         "securityCheckSummary": { "type": "string" },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected", "removed", "blocked"] },
         "rejectionReason": { "type": "string" },
+        "latestUpdateStatus": { "type": "string", "enum": ["", "pending", "approved", "rejected"] },
+        "latestUpdateRejectionReason": { "type": "string" },
+        "latestUpdateRequestId": { "type": "string" },
         "featured": { "type": "boolean" },
         "trendingScore": { "type": "integer" },
         "downloadCount": { "type": "integer" },
@@ -202,6 +206,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["maxApkSizeMb", "requirePhoneVerification", "maintenanceMode", "updatedBy", "updatedAt"]
+    },
+    "ApkUpdateRequest": {
+      "title": "ApkUpdateRequest",
+      "description": "Pending, approved, or rejected APK version update submission awaiting admin re-approval.",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string" },
+        "appName": { "type": "string" },
+        "packageName": { "type": "string" },
+        "appIconUrl": { "type": "string" },
+        "uploaderId": { "type": "string" },
+        "uploaderName": { "type": "string" },
+        "uploaderUsername": { "type": "string" },
+        "uploaderEmail": { "type": "string" },
+        "previousVersionName": { "type": "string" },
+        "previousVersionCode": { "type": "integer" },
+        "previousApkUrl": { "type": "string" },
+        "newVersionName": { "type": "string" },
+        "newVersionCode": { "type": "integer" },
+        "apkUrl": { "type": "string" },
+        "apkSha256": { "type": "string" },
+        "appSizeBytes": { "type": "integer" },
+        "minSdk": { "type": "integer" },
+        "minAndroidVersion": { "type": "string" },
+        "signingCertSha256": { "type": "string" },
+        "securityCheckSummary": { "type": "string" },
+        "updateNotes": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminId": { "type": "string" },
+        "adminReviewedAt": { "type": "string", "format": "date-time" },
+        "rejectionReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appId", "appName", "packageName", "uploaderId", "previousVersionName", "previousVersionCode",
+        "newVersionName", "newVersionCode", "apkUrl", "apkSha256", "appSizeBytes", "updateNotes",
+        "status", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -224,6 +267,10 @@
     "/applications/{appId}": {
       "schema": { "$ref": "#/entities/ApplicationListing" },
       "description": "APK listings across pending, approved, rejected, removed, and blocked states"
+    },
+    "/apk_update_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ApkUpdateRequest" },
+      "description": "APK version update requests requiring mandatory admin approval before updating live listings"
     },
     "/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/AppReview" },

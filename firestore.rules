@@ -113,14 +113,46 @@ service cloud.firestore {
              (data.screenshotUrls.size() == 0 || data.screenshotUrls[0] is string) &&
              data.apkUrl is string && data.apkUrl.size() <= 1200 &&
              data.apkSha256 is string && data.apkSha256.size() == 64 &&
+             (!('signingCertSha256' in data) || (data.signingCertSha256 is string && data.signingCertSha256.size() <= 300)) &&
              data.securityCheckSummary is string && data.securityCheckSummary.size() <= 500 &&
              data.status in ['pending', 'approved', 'rejected', 'removed', 'blocked'] &&
              (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+             (!('latestUpdateStatus' in data) || data.latestUpdateStatus in ['', 'pending', 'approved', 'rejected']) &&
+             (!('latestUpdateRejectionReason' in data) || (data.latestUpdateRejectionReason is string && data.latestUpdateRejectionReason.size() <= 500)) &&
+             (!('latestUpdateRequestId' in data) || (data.latestUpdateRequestId is string && data.latestUpdateRequestId.size() <= 128)) &&
              data.featured is bool &&
              data.trendingScore is int && data.trendingScore >= 0 &&
              data.downloadCount is int && data.downloadCount >= 0 &&
              (data.averageRating is int || data.averageRating is float) && data.averageRating >= 0 && data.averageRating <= 5 &&
              data.reviewCount is int && data.reviewCount >= 0;
+    }
+
+    function isValidApkUpdateRequest(data) {
+      return isValidId(data.appId) &&
+             data.appName is string && data.appName.size() >= 2 && data.appName.size() <= 60 &&
+             data.packageName is string && data.packageName.size() >= 3 && data.packageName.size() <= 160 &&
+             data.packageName.matches('^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$') &&
+             (!('appIconUrl' in data) || (data.appIconUrl is string && data.appIconUrl.size() <= 1000)) &&
+             data.uploaderId is string && data.uploaderId.size() > 0 && data.uploaderId.size() <= 128 &&
+             (!('uploaderName' in data) || (data.uploaderName is string && data.uploaderName.size() <= 60)) &&
+             (!('uploaderUsername' in data) || (data.uploaderUsername is string && data.uploaderUsername.size() <= 40)) &&
+             (!('uploaderEmail' in data) || (data.uploaderEmail is string && data.uploaderEmail.size() <= 200)) &&
+             data.previousVersionName is string && data.previousVersionName.size() >= 1 && data.previousVersionName.size() <= 40 &&
+             data.previousVersionCode is int && data.previousVersionCode >= 1 &&
+             (!('previousApkUrl' in data) || (data.previousApkUrl is string && data.previousApkUrl.size() <= 1200)) &&
+             data.newVersionName is string && data.newVersionName.size() >= 1 && data.newVersionName.size() <= 40 &&
+             data.newVersionCode is int && data.newVersionCode > data.previousVersionCode &&
+             data.apkUrl is string && data.apkUrl.size() >= 1 && data.apkUrl.size() <= 1200 &&
+             data.apkSha256 is string && data.apkSha256.size() == 64 &&
+             data.appSizeBytes is int && data.appSizeBytes > 0 && data.appSizeBytes <= 157286400 &&
+             (!('minSdk' in data) || (data.minSdk is int && data.minSdk >= 21 && data.minSdk <= 40)) &&
+             (!('minAndroidVersion' in data) || (data.minAndroidVersion is string && data.minAndroidVersion.size() <= 40)) &&
+             (!('signingCertSha256' in data) || (data.signingCertSha256 is string && data.signingCertSha256.size() <= 300)) &&
+             (!('securityCheckSummary' in data) || (data.securityCheckSummary is string && data.securityCheckSummary.size() <= 500)) &&
+             data.updateNotes is string && data.updateNotes.size() >= 3 && data.updateNotes.size() <= 1500 &&
+             data.status in ['pending', 'approved', 'rejected'] &&
+             (!('adminId' in data) || (data.adminId is string && data.adminId.size() <= 128)) &&
+             (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500));
     }
 
     function isValidReview(data) {
@@ -273,7 +305,7 @@ service cloud.firestore {
                          isValidNotification(incoming()) &&
                          (
                            isAdmin() ||
-                           (isOwner(userId) && incoming().type == 'upload_submitted')
+                           (isOwner(userId) && incoming().type in ['upload_submitted', 'app_update'])
                          );
         allow update: if isValidId(notificationId) &&
                          isSignedIn() &&
@@ -409,8 +441,23 @@ service cloud.firestore {
                              'name', 'shortDescription', 'fullDescription', 'category',
                              'versionName', 'versionCode', 'whatsNew', 'developerName',
                              'uploaderUsername', 'appSizeBytes', 'minAndroidVersion', 'minSdk',
-                             'iconUrl', 'screenshotUrls', 'apkUrl', 'apkSha256',
+                             'iconUrl', 'screenshotUrls', 'apkUrl', 'apkSha256', 'signingCertSha256',
                              'securityCheckSummary', 'status', 'updatedAt'
+                           ]) &&
+                           isVerifiedPublisher(request.auth.uid)
+                         ) ||
+                         // Tier 2b: Uploader records a pending update request marker on their own approved listing without altering active APK/listing
+                         (
+                           existing().uploaderId == request.auth.uid &&
+                           existing().status == 'approved' &&
+                           incoming().status == 'approved' &&
+                           incoming().apkUrl == existing().apkUrl &&
+                           incoming().versionCode == existing().versionCode &&
+                           incoming().versionName == existing().versionName &&
+                           incoming().whatsNew == existing().whatsNew &&
+                           incoming().latestUpdateStatus == 'pending' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'latestUpdateStatus', 'latestUpdateRejectionReason', 'latestUpdateRequestId', 'updatedAt'
                            ]) &&
                            isVerifiedPublisher(request.auth.uid)
                          ) ||
@@ -593,6 +640,58 @@ service cloud.firestore {
           isAdmin() || (isSignedIn() && existing().uploaderId == request.auth.uid)
         );
       }
+    }
+
+    function isValidUpdateForParentApp(data, uid) {
+      let app = get(/databases/$(database)/documents/applications/$(data.appId)).data;
+      return exists(/databases/$(database)/documents/applications/$(data.appId)) &&
+             app.uploaderId == uid &&
+             app.status == 'approved' &&
+             data.packageName == app.packageName &&
+             data.previousVersionCode == app.versionCode &&
+             data.newVersionCode > app.versionCode &&
+             (
+               app.get('signingCertSha256', '') == '' ||
+               data.get('signingCertSha256', '') == app.get('signingCertSha256', '')
+             );
+    }
+
+    // 10. APK Update Requests (Uploader submits pending update; Admin approves/rejects)
+    match /apk_update_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (
+        existing().uploaderId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().uploaderId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       incoming().uploaderId == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().get('adminId', '') == '' &&
+                       incoming().get('rejectionReason', '') == '' &&
+                       hasValidServerTimestamps(incoming()) &&
+                       isValidApkUpdateRequest(incoming()) &&
+                       (isAdmin() || isVerifiedPublisher(request.auth.uid)) &&
+                       isValidUpdateForParentApp(incoming(), request.auth.uid);
+
+      allow update: if isValidId(requestId) &&
+                       isAdmin() &&
+                       incoming().appId == existing().appId &&
+                       incoming().uploaderId == existing().uploaderId &&
+                       incoming().packageName == existing().packageName &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().status in ['approved', 'rejected'] &&
+                       incoming().adminId == request.auth.uid &&
+                       incoming().adminReviewedAt is timestamp && incoming().adminReviewedAt <= request.time &&
+                       isValidApkUpdateRequest(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'adminId', 'adminReviewedAt', 'rejectionReason', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(requestId) && isAdmin();
     }
   }
 }

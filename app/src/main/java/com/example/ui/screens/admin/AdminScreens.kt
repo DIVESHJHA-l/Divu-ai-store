@@ -29,6 +29,10 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,13 +41,16 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -63,22 +70,31 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.model.ApkUpdateRequest
 import com.example.model.AppCategory
 import com.example.model.AppStatus
 import com.example.model.ApplicationListing
 import com.example.model.ReportItem
 import com.example.model.UiState
+import com.example.model.UpdateApprovalStatus
 import com.example.model.UserProfile
 import com.example.ui.components.AppIconThumb
 import com.example.ui.components.AppStatusBadge
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.UpdateStatusBadge
 import com.example.ui.components.formatDownloadCount
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.CrimsonAlert
+import com.example.ui.theme.CrimsonContainer
+import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldVerified
 import com.example.ui.theme.VioletGlow
 import com.example.ui.theme.VioletPrimary
 import com.example.util.ApkParser
+import com.example.viewmodel.AdminApkInspectState
+import com.google.firebase.Timestamp
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 // 22. ADMIN DASHBOARD SCREEN
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,10 +102,12 @@ import com.example.util.ApkParser
 fun AdminDashboardScreen(
     isAdmin: Boolean,
     allAppsState: UiState<List<ApplicationListing>>,
+    allUpdateRequestsState: UiState<List<ApkUpdateRequest>> = UiState.Success(emptyList()),
     allUsersState: UiState<List<UserProfile>>,
     allReportsState: UiState<List<ReportItem>>,
     categoriesState: UiState<List<AppCategory>>,
     onReviewApp: (String) -> Unit,
+    onReviewUpdateRequest: (String) -> Unit = {},
     onSeedCategories: () -> Unit,
     onSaveCategory: (AppCategory) -> Unit,
     onDeleteCategory: (String) -> Unit,
@@ -130,6 +148,8 @@ fun AdminDashboardScreen(
         }
 
         val apps = (allAppsState as? UiState.Success)?.data ?: emptyList()
+        val updateRequests = (allUpdateRequestsState as? UiState.Success)?.data ?: emptyList()
+        val pendingUpdatesCount = updateRequests.count { it.approvalStatus == UpdateApprovalStatus.PENDING }
         val users = (allUsersState as? UiState.Success)?.data ?: emptyList()
         val reports = (allReportsState as? UiState.Success)?.data ?: emptyList()
         val categories = (categoriesState as? UiState.Success)?.data ?: emptyList()
@@ -142,6 +162,7 @@ fun AdminDashboardScreen(
             ScrollableTabRow(selectedTabIndex = selectedTab) {
                 listOf(
                     "Submissions (${apps.count { it.appStatus == AppStatus.PENDING }})",
+                    "APK UPDATE REQUESTS ($pendingUpdatesCount)",
                     "All Apps (${apps.size})",
                     "Reports (${reports.count { it.status == "open" }})",
                     "Categories (${categories.size})",
@@ -160,9 +181,10 @@ fun AdminDashboardScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 StatChip("Pending", apps.count { it.appStatus == AppStatus.PENDING }.toString(), Modifier.weight(1f))
+                StatChip("Updates", pendingUpdatesCount.toString(), Modifier.weight(1f))
                 StatChip("Approved", apps.count { it.appStatus == AppStatus.APPROVED }.toString(), Modifier.weight(1f))
                 StatChip("Downloads", formatDownloadCount(apps.sumOf { it.downloadCount }), Modifier.weight(1f))
             }
@@ -172,8 +194,11 @@ fun AdminDashboardScreen(
                     val pending = apps.filter { it.appStatus == AppStatus.PENDING }
                     AdminAppsList(pending, onReviewApp, "No Pending Submissions")
                 }
-                1 -> AdminAppsList(apps, onReviewApp, "No Applications Submitted")
-                2 -> {
+                1 -> {
+                    AdminUpdateRequestsList(updateRequests, onReviewUpdateRequest)
+                }
+                2 -> AdminAppsList(apps, onReviewApp, "No Applications Submitted")
+                3 -> {
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -220,7 +245,7 @@ fun AdminDashboardScreen(
                         }
                     }
                 }
-                3 -> {
+                4 -> {
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -267,7 +292,7 @@ fun AdminDashboardScreen(
                         }
                     }
                 }
-                4 -> {
+                5 -> {
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -516,6 +541,373 @@ fun AdminReviewScreen(
             }
         }
     }
+}
+
+// 23B. ADMIN UPDATE REVIEW SCREEN
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AdminUpdateReviewScreen(
+    updateRequest: ApkUpdateRequest?,
+    originalApp: ApplicationListing?,
+    uploaderEmail: String,
+    inspectState: AdminApkInspectState,
+    onEmailUploader: (email: String, appName: String) -> Unit,
+    onViewOriginalApp: (appId: String) -> Unit,
+    onInspectApk: (ApkUpdateRequest) -> Unit,
+    onModerateUpdate: (approve: Boolean, reason: String) -> Unit,
+    onBack: () -> Unit
+) {
+    var reason by remember(updateRequest?.id) {
+        mutableStateOf(updateRequest?.rejectionReason ?: "")
+    }
+    var submitting by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("APK Update Review") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        if (updateRequest == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = VioletPrimary)
+            }
+            return@Scaffold
+        }
+
+        val resolvedEmail = uploaderEmail.ifBlank { updateRequest.uploaderEmail }
+        val isInspectingThis = inspectState.activeRequestId == updateRequest.id && inspectState.isLoading
+        val inspectedThis = inspectState.activeRequestId == updateRequest.id && inspectState.downloadedFilePath != null
+        val inspectError = if (inspectState.activeRequestId == updateRequest.id) inspectState.errorMessage else null
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Original App Details Card
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppIconThumb(
+                            iconUrl = originalApp?.iconUrl?.ifBlank { updateRequest.appIconUrl } ?: updateRequest.appIconUrl,
+                            appName = updateRequest.appName,
+                            size = 64.dp
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(updateRequest.appName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text(updateRequest.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (originalApp != null) {
+                                Text("${originalApp.category} • ${originalApp.developerName}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            UpdateStatusBadge(updateRequest.approvalStatus)
+                        }
+                    }
+                    if (originalApp != null && originalApp.shortDescription.isNotBlank()) {
+                        Text(originalApp.shortDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OutlinedButton(
+                        onClick = { onViewOriginalApp(updateRequest.appId) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Inspect Original Live App Listing")
+                    }
+                }
+            }
+
+            // Uploader Information
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Uploader Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("Name: ${updateRequest.uploaderName}", style = MaterialTheme.typography.bodySmall)
+                    Text("Username: @${updateRequest.uploaderUsername.ifBlank { "unknown" }}", style = MaterialTheme.typography.bodySmall)
+                    Text("Uploader ID: ${updateRequest.uploaderId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Email: ${resolvedEmail.ifBlank { "Not available" }}", style = MaterialTheme.typography.bodySmall, color = VioletGlow)
+                    if (resolvedEmail.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = { onEmailUploader(resolvedEmail, updateRequest.appName) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Email, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Email Uploader")
+                        }
+                    }
+                }
+            }
+
+            // Version Comparison
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, VioletPrimary.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Version Comparison", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text("Currently Approved", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("v${updateRequest.previousVersionName}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("Code ${updateRequest.previousVersionCode}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            color = EmeraldContainer,
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text("Newly Submitted", style = MaterialTheme.typography.labelSmall, color = EmeraldVerified)
+                                Text("v${updateRequest.newVersionName}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EmeraldVerified)
+                                Text("Code ${updateRequest.newVersionCode}", style = MaterialTheme.typography.labelSmall, color = EmeraldVerified)
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Submitted: ${formatAdminDate(updateRequest.createdAt)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Update Notes
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("What's New / Update Notes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(updateRequest.updateNotes, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+
+            // APK Verification & Secure Download / Inspect
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Security, contentDescription = null, tint = EmeraldVerified)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Submitted APK Verification & Inspection", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    Text("Package: ${updateRequest.packageName}", style = MaterialTheme.typography.labelSmall)
+                    Text("Size: ${ApkParser.formatBytes(updateRequest.appSizeBytes)} • Min SDK ${updateRequest.minSdk} (Android ${updateRequest.minAndroidVersion})", style = MaterialTheme.typography.labelSmall)
+                    Text("SHA-256: ${updateRequest.apkSha256}", style = MaterialTheme.typography.labelSmall)
+                    if (updateRequest.signingCertSha256.isNotBlank()) {
+                        Text("Signing Cert SHA-256: ${updateRequest.signingCertSha256}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Text(
+                        text = updateRequest.securityCheckSummary.ifBlank { "Archive & signature checks passed" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VioletGlow
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+
+                    Button(
+                        onClick = { onInspectApk(updateRequest) },
+                        enabled = !isInspectingThis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_inspect_update_apk_button")
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isInspectingThis) "Downloading & Inspecting..." else "Download & Inspect Submitted APK")
+                    }
+
+                    if (isInspectingThis) {
+                        LinearProgressIndicator(
+                            progress = { inspectState.progress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (inspectError != null) {
+                        Surface(color = CrimsonContainer, shape = MaterialTheme.shapes.small) {
+                            Text(
+                                text = inspectError,
+                                color = CrimsonAlert,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.fillMaxWidth().padding(10.dp)
+                            )
+                        }
+                    }
+
+                    if (inspectedThis) {
+                        Surface(color = EmeraldContainer, shape = MaterialTheme.shapes.small) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("APK Downloaded & Verified Securely", color = EmeraldVerified, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Text("Verified SHA-256: ${inspectState.actualSha256}", style = MaterialTheme.typography.labelSmall)
+                                inspectState.parsedMetadata?.let { meta ->
+                                    Text("Manifest Package: ${meta.packageName} • v${meta.versionName} (${meta.versionCode})", style = MaterialTheme.typography.labelSmall)
+                                    Text("Declared Permissions: ${meta.requestedPermissions.size}", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Text("Saved For Review: ${inspectState.downloadedFilePath}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (updateRequest.approvalStatus == UpdateApprovalStatus.PENDING) {
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it.take(500) },
+                    label = { Text("Rejection Reason / Moderation Note") },
+                    placeholder = { Text("Explain required fixes if rejecting this update...") },
+                    minLines = 2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_update_rejection_reason_input")
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            submitting = true
+                            onModerateUpdate(true, "")
+                        },
+                        enabled = !submitting,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_approve_update_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldVerified)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Approve Update")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            submitting = true
+                            onModerateUpdate(
+                                false,
+                                reason.ifBlank { "Update did not pass admin security and compatibility review." }
+                            )
+                        },
+                        enabled = !submitting,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_reject_update_button")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = null, tint = CrimsonAlert)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Reject Update", color = CrimsonAlert)
+                    }
+                }
+            } else {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Review Decision Recorded", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("Status: ${updateRequest.approvalStatus.label}", style = MaterialTheme.typography.bodySmall)
+                        if (updateRequest.adminReviewedAt != null) {
+                            Text("Reviewed: ${formatAdminDate(updateRequest.adminReviewedAt)}", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (updateRequest.rejectionReason.isNotBlank()) {
+                            Text("Rejection Reason: ${updateRequest.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = CrimsonAlert)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminUpdateRequestsList(
+    requests: List<ApkUpdateRequest>,
+    onReviewUpdateRequest: (String) -> Unit
+) {
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (requests.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.Default.SystemUpdate,
+                    title = "No APK Update Requests",
+                    subtitle = "Submitted APK updates awaiting admin re-approval will appear here."
+                )
+            }
+        } else {
+            items(requests, key = { it.id }) { req ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onReviewUpdateRequest(req.id) }
+                        .testTag("admin_update_request_card_${req.id}"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AppIconThumb(iconUrl = req.appIconUrl, appName = req.appName, size = 48.dp)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(req.appName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("@${req.uploaderUsername} • ${req.packageName}", style = MaterialTheme.typography.labelSmall)
+                            }
+                            UpdateStatusBadge(req.approvalStatus)
+                        }
+                        Text(
+                            text = "v${req.previousVersionName} (${req.previousVersionCode}) → v${req.newVersionName} (${req.newVersionCode}) • ${ApkParser.formatBytes(req.appSizeBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = VioletGlow
+                        )
+                        Text(
+                            text = "What's New: ${req.updateNotes}",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatAdminDate(ts: Timestamp?): String {
+    if (ts == null) return "Recently"
+    val fmt = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault())
+    return fmt.format(ts.toDate())
 }
 
 @Composable

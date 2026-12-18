@@ -81,10 +81,12 @@ import com.example.model.AppCategory
 import com.example.model.ApplicationListing
 import com.example.model.MarketplaceConstants
 import com.example.model.UiState
+import com.example.model.UpdateApprovalStatus
 import com.example.ui.components.UnknownSourcesDialog
 import com.example.ui.navigation.AppRoute
 import com.example.ui.screens.admin.AdminDashboardScreen
 import com.example.ui.screens.admin.AdminReviewScreen
+import com.example.ui.screens.admin.AdminUpdateReviewScreen
 import com.example.ui.screens.auth.LoginScreen
 import com.example.ui.screens.catalog.CategoriesScreen
 import com.example.ui.screens.catalog.HomeScreen
@@ -103,6 +105,7 @@ import com.example.ui.screens.profile.EditProfileScreen
 import com.example.ui.screens.profile.NotificationsScreen
 import com.example.ui.screens.profile.SettingsScreen
 import com.example.ui.screens.profile.UserProfileScreen
+import com.example.ui.screens.upload.ApkUpdateScreen
 import com.example.ui.screens.upload.ApkUploadScreen
 import com.example.ui.screens.upload.MyUploadsScreen
 import com.example.ui.screens.upload.UploadPreviewScreen
@@ -112,9 +115,11 @@ import com.example.ui.theme.VioletGlow
 import com.example.ui.theme.VioletPrimary
 import com.example.util.ApkInstaller
 import com.example.util.NotificationHelper
+import com.example.viewmodel.AdminApkInspectState
 import com.example.viewmodel.AdminViewModel
 import com.example.viewmodel.MarketplaceEvent
 import com.example.viewmodel.MarketplaceViewModel
+import com.example.viewmodel.UpdateApkDraft
 import com.example.viewmodel.UploadDraft
 import com.example.viewmodel.UploadProgressState
 import com.example.viewmodel.UserSessionViewModel
@@ -267,7 +272,8 @@ fun ApkWorldAppRoot() {
                 factory = viewModelFactory {
                     initializer {
                         AdminViewModel(
-                            repository = repository
+                            repository = repository,
+                            storageRepository = storageRepository
                         )
                     }
                 }
@@ -311,6 +317,7 @@ fun ApkWorldAppRoot() {
     val userProfile = (userProfileState as? UiState.Success)?.data
     val isAdmin = sessionVm?.isAdmin?.collectAsStateWithLifecycle()?.value ?: false
     val myUploadsState = sessionVm?.myUploadsState?.collectAsStateWithLifecycle()?.value ?: UiState.Success(emptyList())
+    val myUpdateRequestsState = sessionVm?.myUpdateRequestsState?.collectAsStateWithLifecycle()?.value ?: UiState.Success(emptyList())
     val notificationsState = sessionVm?.notificationsState?.collectAsStateWithLifecycle()?.value ?: UiState.Success(emptyList())
     val cloudDownloadsState = sessionVm?.cloudDownloadsState?.collectAsStateWithLifecycle()?.value ?: UiState.Success(emptyList())
     val notificationsList = (notificationsState as? UiState.Success)?.data ?: emptyList()
@@ -524,7 +531,9 @@ fun ApkWorldAppRoot() {
                                 marketplaceVm.observeReviews(args.appId)
                             }.collectAsStateWithLifecycle(initialValue = UiState.Loading)
 
-                            val downloadEntity = downloads.firstOrNull { it.appId == args.appId }
+                            val downloadEntity = downloads.firstOrNull {
+                                it.appId == args.appId && (app == null || it.versionCode == app!!.versionCode)
+                            }
                             val isSaved = userProfile?.savedAppIds?.contains(args.appId) == true
 
                             AppDetailsScreen(
@@ -641,8 +650,55 @@ fun ApkWorldAppRoot() {
                         composable<AppRoute.MyUploads> {
                             MyUploadsScreen(
                                 uploadsState = myUploadsState,
+                                updateRequestsState = myUpdateRequestsState,
                                 onAppClick = { appId -> navController.navigate(AppRoute.AppDetails(appId)) },
+                                onUpdateApkClick = { app ->
+                                    sessionVm?.prepareApkUpdate(app, forceReset = true)
+                                    navController.navigate(AppRoute.UpdateApk(app.id))
+                                },
                                 onNewUploadClick = { navigateTopLevel(AppRoute.Upload) },
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        // 14B. Uploader APK Update Screen
+                        composable<AppRoute.UpdateApk> { backStackEntry ->
+                            val args = backStackEntry.toRoute<AppRoute.UpdateApk>()
+                            val myUploadsList = (myUploadsState as? UiState.Success)?.data ?: emptyList()
+                            val observedApp by remember(args.appId) {
+                                marketplaceVm.observeAppDetails(args.appId)
+                            }.collectAsStateWithLifecycle(initialValue = myUploadsList.firstOrNull { it.id == args.appId })
+                            val targetApp = myUploadsList.firstOrNull { it.id == args.appId } ?: observedApp
+
+                            LaunchedEffect(targetApp?.id) {
+                                targetApp?.let { sessionVm?.prepareApkUpdate(it, forceReset = false) }
+                            }
+
+                            val updateDraft by (sessionVm?.updateDraft ?: remember {
+                                kotlinx.coroutines.flow.MutableStateFlow(UpdateApkDraft())
+                            }).collectAsStateWithLifecycle()
+                            val updateProgress by (sessionVm?.updateProgress ?: remember {
+                                kotlinx.coroutines.flow.MutableStateFlow(UploadProgressState())
+                            }).collectAsStateWithLifecycle()
+                            val myUpdatesList = (myUpdateRequestsState as? UiState.Success)?.data ?: emptyList()
+                            val hasPendingUpdate = myUpdatesList.any {
+                                it.appId == args.appId && it.approvalStatus == UpdateApprovalStatus.PENDING
+                            } || (targetApp?.latestUpdateStatus == UpdateApprovalStatus.PENDING.raw)
+
+                            ApkUpdateScreen(
+                                app = targetApp,
+                                currentUserId = activeUid,
+                                hasPendingUpdate = hasPendingUpdate,
+                                draft = updateDraft,
+                                progressState = updateProgress,
+                                onUpdateDraft = { transform -> sessionVm?.updateUpdateDraft(transform) },
+                                onPickApkUri = { uri, app -> sessionVm?.inspectUpdateApkUri(context, uri, app) },
+                                onSubmitUpdate = { sessionVm?.submitApkUpdate(context) },
+                                onCancelUpload = { sessionVm?.cancelApkUpdate() },
+                                onViewMyUploads = {
+                                    sessionVm?.resetUpdateDraft()
+                                    navController.popBackStack()
+                                },
                                 onBack = { navController.popBackStack() }
                             )
                         }
@@ -787,6 +843,8 @@ fun ApkWorldAppRoot() {
                             val activeAdminVm = if (isAdmin) adminVm else null
                             val allAppsState = activeAdminVm?.allAppsState?.collectAsStateWithLifecycle()?.value
                                 ?: UiState.Success(emptyList())
+                            val allUpdateRequestsState = activeAdminVm?.allUpdateRequestsState?.collectAsStateWithLifecycle()?.value
+                                ?: UiState.Success(emptyList())
                             val allUsersState = activeAdminVm?.allUsersState?.collectAsStateWithLifecycle()?.value
                                 ?: UiState.Success(emptyList())
                             val allReportsState = activeAdminVm?.allReportsState?.collectAsStateWithLifecycle()?.value
@@ -797,10 +855,12 @@ fun ApkWorldAppRoot() {
                             AdminDashboardScreen(
                                 isAdmin = isAdmin && activeAdminVm != null,
                                 allAppsState = allAppsState,
+                                allUpdateRequestsState = allUpdateRequestsState,
                                 allUsersState = allUsersState,
                                 allReportsState = allReportsState,
                                 categoriesState = adminCategoriesState,
                                 onReviewApp = { appId -> navController.navigate(AppRoute.AdminReview(appId)) },
+                                onReviewUpdateRequest = { reqId -> navController.navigate(AppRoute.AdminUpdateReview(reqId)) },
                                 onSeedCategories = { activeAdminVm?.seedDefaultCategories() },
                                 onSaveCategory = { cat -> activeAdminVm?.saveCategory(cat) },
                                 onDeleteCategory = { catId -> activeAdminVm?.deleteCategory(catId) },
@@ -837,6 +897,60 @@ fun ApkWorldAppRoot() {
                                 onModerate = { status, reason, featured ->
                                     val target = app ?: return@AdminReviewScreen
                                     adminVm?.moderateApp(target, status, reason, featured) { ok ->
+                                        if (ok) navController.popBackStack()
+                                    }
+                                },
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        // 23B. Admin APK Update Request Review Screen
+                        composable<AppRoute.AdminUpdateReview> { backStackEntry ->
+                            val args = backStackEntry.toRoute<AppRoute.AdminUpdateReview>()
+                            val updateRequest by remember(args.requestId, adminVm) {
+                                adminVm?.observeUpdateRequest(args.requestId)
+                                    ?: kotlinx.coroutines.flow.flowOf(null)
+                            }.collectAsStateWithLifecycle(initialValue = null)
+
+                            val targetAppId = updateRequest?.appId.orEmpty()
+                            val originalApp by remember(targetAppId) {
+                                if (targetAppId.isBlank()) kotlinx.coroutines.flow.flowOf(null)
+                                else marketplaceVm.observeAppDetails(targetAppId)
+                            }.collectAsStateWithLifecycle(initialValue = null)
+
+                            val allUsersState = adminVm?.allUsersState?.collectAsStateWithLifecycle()?.value
+                            val users = (allUsersState as? UiState.Success)?.data ?: emptyList()
+                            val uploaderEmail = updateRequest?.uploaderEmail?.ifBlank {
+                                users.firstOrNull { it.userId == updateRequest?.uploaderId }?.email ?: ""
+                            } ?: ""
+                            val inspectState by (adminVm?.inspectApkState ?: remember {
+                                kotlinx.coroutines.flow.MutableStateFlow(AdminApkInspectState())
+                            }).collectAsStateWithLifecycle()
+
+                            AdminUpdateReviewScreen(
+                                updateRequest = updateRequest,
+                                originalApp = originalApp,
+                                uploaderEmail = uploaderEmail,
+                                inspectState = inspectState,
+                                onEmailUploader = { email, appName ->
+                                    if (email.isNotBlank()) {
+                                        val intent = Intent(Intent.ACTION_SENDTO).apply {
+                                            data = Uri.parse("mailto:$email")
+                                            putExtra(Intent.EXTRA_SUBJECT, "APK Update Feedback: $appName on divu स्टोर्स")
+                                            putExtra(Intent.EXTRA_TEXT, "Hello,\n\nRegarding your APK update submission for '$appName' on divu स्टोर्स, please review the feedback and upload a corrected update if needed.\n\nThank you,\ndivu स्टोर्स Administration")
+                                        }
+                                        runCatching { context.startActivity(intent) }
+                                    }
+                                },
+                                onViewOriginalApp = { appId ->
+                                    navController.navigate(AppRoute.AdminReview(appId))
+                                },
+                                onInspectApk = { req ->
+                                    adminVm?.inspectSubmittedUpdateApk(context, req)
+                                },
+                                onModerateUpdate = { approve, reason ->
+                                    val req = updateRequest ?: return@AdminUpdateReviewScreen
+                                    adminVm?.moderateUpdateRequest(req, approve, reason) { ok ->
                                         if (ok) navController.popBackStack()
                                     }
                                 },

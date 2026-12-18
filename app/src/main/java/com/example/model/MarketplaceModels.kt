@@ -21,6 +21,18 @@ enum class AppStatus(val raw: String, val label: String) {
 }
 
 @Keep
+enum class UpdateApprovalStatus(val raw: String, val label: String) {
+    PENDING("pending", "Pending Approval"),
+    APPROVED("approved", "Approved"),
+    REJECTED("rejected", "Rejected");
+
+    companion object {
+        fun fromRaw(raw: String?): UpdateApprovalStatus =
+            entries.firstOrNull { it.raw == raw } ?: PENDING
+    }
+}
+
+@Keep
 enum class NotificationType(val raw: String) {
     UPLOAD_SUBMITTED("upload_submitted"),
     APP_APPROVED("app_approved"),
@@ -124,9 +136,13 @@ data class ApplicationListing(
     val screenshotUrls: List<String> = emptyList(),
     val apkUrl: String = "",
     val apkSha256: String = "",
+    val signingCertSha256: String = "",
     val securityCheckSummary: String = "",
     val status: String = AppStatus.PENDING.raw,
     val rejectionReason: String = "",
+    val latestUpdateStatus: String = "",
+    val latestUpdateRejectionReason: String = "",
+    val latestUpdateRequestId: String = "",
     val featured: Boolean = false,
     val trendingScore: Long = 0L,
     val downloadCount: Long = 0L,
@@ -140,6 +156,42 @@ data class ApplicationListing(
 
     val demoListing: Boolean
         get() = id.startsWith("demo_")
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ApkUpdateRequest(
+    @DocumentId val id: String = "",
+    val appId: String = "",
+    val appName: String = "",
+    val packageName: String = "",
+    val appIconUrl: String = "",
+    val uploaderId: String = "",
+    val uploaderName: String = "",
+    val uploaderUsername: String = "",
+    val uploaderEmail: String = "",
+    val previousVersionName: String = "",
+    val previousVersionCode: Long = 1L,
+    val previousApkUrl: String = "",
+    val newVersionName: String = "",
+    val newVersionCode: Long = 1L,
+    val apkUrl: String = "",
+    val apkSha256: String = "",
+    val appSizeBytes: Long = 0L,
+    val minSdk: Long = 26L,
+    val minAndroidVersion: String = "8.0",
+    val signingCertSha256: String = "",
+    val securityCheckSummary: String = "",
+    val updateNotes: String = "",
+    val status: String = UpdateApprovalStatus.PENDING.raw,
+    val adminId: String = "",
+    val adminReviewedAt: Timestamp? = null,
+    val rejectionReason: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val approvalStatus: UpdateApprovalStatus
+        get() = UpdateApprovalStatus.fromRaw(status)
 }
 
 @Keep
@@ -236,6 +288,7 @@ data class ParsedApkMetadata(
     val hasManifest: Boolean,
     val hasDexCode: Boolean,
     val hasSigningCerts: Boolean,
+    val signingCertSha256: String = "",
     val requestedPermissions: List<String>,
     val securitySummary: String,
     val extractedIconBytes: ByteArray? = null

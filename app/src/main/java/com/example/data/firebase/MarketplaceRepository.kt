@@ -3,6 +3,7 @@ package com.example.data.firebase
 import android.content.Context
 import com.example.R
 import com.example.model.AdminSettings
+import com.example.model.ApkUpdateRequest
 import com.example.model.AppCategory
 import com.example.model.AppReview
 import com.example.model.AppStatus
@@ -12,6 +13,7 @@ import com.example.model.MarketplaceConstants
 import com.example.model.NotificationType
 import com.example.model.PublicCreator
 import com.example.model.ReportItem
+import com.example.model.UpdateApprovalStatus
 import com.example.model.UserNotification
 import com.example.model.UserProfile
 import com.google.firebase.Firebase
@@ -285,6 +287,54 @@ class MarketplaceRepository(
             }
             .catch { error ->
                 logAndRethrowIfNeeded(error, OperationType.LIST, "reports")
+            }
+
+    fun observeMyUpdateRequests(userId: String): Flow<List<ApkUpdateRequest>> =
+        db.collection("apk_update_requests")
+            .whereEqualTo("uploaderId", userId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(
+                    ApkUpdateRequest::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                if (auth.currentUser?.uid == userId) {
+                    logAndRethrowIfNeeded(error, OperationType.LIST, "apk_update_requests")
+                } else {
+                    throw error
+                }
+            }
+
+    fun observeAllUpdateRequestsForAdmin(): Flow<List<ApkUpdateRequest>> =
+        db.collection("apk_update_requests")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(
+                    ApkUpdateRequest::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedWith(
+                    compareBy<ApkUpdateRequest> {
+                        if (it.approvalStatus == UpdateApprovalStatus.PENDING) 0 else 1
+                    }.thenByDescending { it.createdAt?.seconds ?: 0L }
+                )
+            }
+            .catch { error ->
+                logAndRethrowIfNeeded(error, OperationType.LIST, "apk_update_requests")
+            }
+
+    fun observeUpdateRequestById(requestId: String): Flow<ApkUpdateRequest?> =
+        db.collection("apk_update_requests").document(requestId)
+            .snapshots()
+            .map { snap ->
+                snap.toObject(
+                    ApkUpdateRequest::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            }
+            .catch { error ->
+                logAndRethrowIfNeeded(error, OperationType.GET, "apk_update_requests/$requestId")
             }
 
     // --- AUTH & PROFILE MUTATIONS ---
@@ -771,6 +821,7 @@ class MarketplaceRepository(
                 "screenshotUrls" to listing.screenshotUrls.take(6),
                 "apkUrl" to listing.apkUrl.take(1200),
                 "apkSha256" to listing.apkSha256,
+                "signingCertSha256" to listing.signingCertSha256.take(300),
                 "securityCheckSummary" to listing.securityCheckSummary.take(500),
                 "status" to initialStatus,
                 "featured" to false,
@@ -849,6 +900,255 @@ class MarketplaceRepository(
             handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
+    }
+
+    // --- APK UPDATE REQUESTS & ADMIN RE-APPROVAL ---
+
+    suspend fun hasPendingUpdateForApp(appId: String, userId: String): Boolean {
+        return try {
+            val snap = db.collection("apk_update_requests")
+                .whereEqualTo("uploaderId", userId)
+                .get()
+                .await()
+            snap.toObjects(ApkUpdateRequest::class.java).any {
+                it.appId == appId && it.approvalStatus == UpdateApprovalStatus.PENDING
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun submitApkUpdateRequest(request: ApkUpdateRequest): Result<String> {
+        val reqId = request.id.takeIf { it.isNotBlank() }
+            ?: "upd_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val reqPath = "apk_update_requests/$reqId"
+        return try {
+            val authedUid = requireUserId()
+            val appRef = db.collection("applications").document(request.appId)
+            val parentSnap = appRef.get().await()
+            val parentApp = parentSnap.toObject(
+                ApplicationListing::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: throw IllegalStateException("Original application listing no longer exists.")
+
+            require(parentApp.uploaderId == authedUid) {
+                "Unauthorized: Only the original uploader can update this APK."
+            }
+            require(parentApp.appStatus == AppStatus.APPROVED) {
+                "Updates can only be submitted for approved applications."
+            }
+            require(!hasPendingUpdateForApp(parentApp.id, authedUid)) {
+                "An update is already pending admin review for ${parentApp.name}."
+            }
+            require(request.packageName == parentApp.packageName) {
+                "Package name mismatch: expected ${parentApp.packageName}."
+            }
+            if (parentApp.signingCertSha256.isNotBlank()) {
+                val expectedCerts = parentApp.signingCertSha256.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+                val actualCerts = request.signingCertSha256.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+                require(expectedCerts.intersect(actualCerts).isNotEmpty()) {
+                    "Signing certificate mismatch with the currently approved APK."
+                }
+            }
+            val cleanNewVerName = request.newVersionName.trim().take(40)
+            val cleanNotes = request.updateNotes.trim().take(1500)
+            require(cleanNewVerName.isNotEmpty()) { "New Version Name is required." }
+            require(request.newVersionCode > parentApp.versionCode) {
+                "New Version Code (${request.newVersionCode}) must be higher than current approved version (${parentApp.versionCode})."
+            }
+            require(cleanNotes.length >= 3) { "What's New / Update Notes must be at least 3 characters." }
+            require(request.apkUrl.trim().length in 1..1200) { "Uploaded APK path is invalid." }
+            require(request.apkSha256.length == 64) { "Invalid APK SHA-256 checksum." }
+            require(request.appSizeBytes in 1L..MarketplaceConstants.MAX_APK_BYTES) {
+                "APK size must be between 1 B and 150 MB."
+            }
+
+            val userSnap = runCatching { db.collection("users").document(authedUid).get().await() }.getOrNull()
+            val resolvedEmail = request.uploaderEmail.trim()
+                .ifBlank { auth.currentUser?.email ?: userSnap?.getString("email") ?: "" }
+                .take(200)
+
+            val payload = mapOf(
+                "appId" to parentApp.id,
+                "appName" to parentApp.name.take(60),
+                "packageName" to parentApp.packageName,
+                "appIconUrl" to parentApp.iconUrl.take(1000),
+                "uploaderId" to authedUid,
+                "uploaderName" to (request.uploaderName.ifBlank { parentApp.uploaderName }).take(60),
+                "uploaderUsername" to (request.uploaderUsername.ifBlank { parentApp.uploaderUsername }).take(40),
+                "uploaderEmail" to resolvedEmail,
+                "previousVersionName" to parentApp.versionName.take(40),
+                "previousVersionCode" to parentApp.versionCode.coerceAtLeast(1L),
+                "previousApkUrl" to parentApp.apkUrl.take(1200),
+                "newVersionName" to cleanNewVerName,
+                "newVersionCode" to request.newVersionCode,
+                "apkUrl" to request.apkUrl.trim().take(1200),
+                "apkSha256" to request.apkSha256,
+                "appSizeBytes" to request.appSizeBytes,
+                "minSdk" to request.minSdk.coerceIn(21L, 40L),
+                "minAndroidVersion" to request.minAndroidVersion.ifBlank { parentApp.minAndroidVersion }.take(40),
+                "signingCertSha256" to request.signingCertSha256.take(300),
+                "securityCheckSummary" to request.securityCheckSummary.take(500),
+                "updateNotes" to cleanNotes,
+                "status" to UpdateApprovalStatus.PENDING.raw,
+                "adminId" to "",
+                "rejectionReason" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("apk_update_requests").document(reqId).set(payload).await()
+
+            appRef.update(
+                mapOf(
+                    "latestUpdateStatus" to UpdateApprovalStatus.PENDING.raw,
+                    "latestUpdateRejectionReason" to "",
+                    "latestUpdateRequestId" to reqId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            // Best-effort notification to uploader
+            try {
+                val notifId = "notif_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                db.collection("users").document(authedUid)
+                    .collection("notifications").document(notifId)
+                    .set(
+                        mapOf(
+                            "userId" to authedUid,
+                            "title" to "Update Submitted: ${parentApp.name}".take(120),
+                            "body" to "Version $cleanNewVerName (Code ${request.newVersionCode}) is pending admin approval.".take(500),
+                            "type" to NotificationType.APP_UPDATE.raw,
+                            "relatedAppId" to parentApp.id,
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+            } catch (_: Exception) {
+                // Non-fatal notification failure
+            }
+
+            Result.success(reqId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, reqPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun moderateApkUpdateRequest(
+        request: ApkUpdateRequest,
+        approve: Boolean,
+        rejectionReason: String = ""
+    ): Result<Unit> {
+        val reqPath = "apk_update_requests/${request.id}"
+        return try {
+            val adminUid = requireUserId()
+            if (!checkAdminPrivilege(auth.currentUser)) {
+                throw SecurityException("Administrator privileges required to review APK updates.")
+            }
+            val cleanReason = rejectionReason.trim()
+                .ifBlank { "Update did not meet marketplace verification requirements." }
+                .take(500)
+
+            val reqRef = db.collection("apk_update_requests").document(request.id)
+            val appRef = db.collection("applications").document(request.appId)
+
+            reqRef.update(
+                mapOf(
+                    "status" to if (approve) UpdateApprovalStatus.APPROVED.raw else UpdateApprovalStatus.REJECTED.raw,
+                    "adminId" to adminUid,
+                    "adminReviewedAt" to FieldValue.serverTimestamp(),
+                    "rejectionReason" to if (approve) "" else cleanReason,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            if (approve) {
+                appRef.update(
+                    mapOf(
+                        "apkUrl" to request.apkUrl.take(1200),
+                        "apkSha256" to request.apkSha256,
+                        "appSizeBytes" to request.appSizeBytes.coerceAtLeast(1L),
+                        "versionName" to request.newVersionName.take(40),
+                        "versionCode" to request.newVersionCode,
+                        "whatsNew" to request.updateNotes.take(1500),
+                        "minSdk" to request.minSdk.coerceIn(21L, 40L),
+                        "minAndroidVersion" to request.minAndroidVersion.ifBlank { "8.0" }.take(40),
+                        "signingCertSha256" to request.signingCertSha256.take(300),
+                        "securityCheckSummary" to request.securityCheckSummary.take(500),
+                        "latestUpdateStatus" to UpdateApprovalStatus.APPROVED.raw,
+                        "latestUpdateRejectionReason" to "",
+                        "latestUpdateRequestId" to request.id,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+
+                // Strictly AFTER new APK is approved & activated: clean up old chunked APK package if distinct
+                if (request.previousApkUrl.startsWith("firestore-apk://") && request.previousApkUrl != request.apkUrl) {
+                    val oldPackageId = request.previousApkUrl.removePrefix("firestore-apk://").trim()
+                    if (oldPackageId.isNotBlank()) {
+                        runCatching { deleteChunkedApkPackage(oldPackageId) }
+                    }
+                }
+            } else {
+                // Reject: preserve old approved APK, version, and listing completely intact
+                appRef.update(
+                    mapOf(
+                        "latestUpdateStatus" to UpdateApprovalStatus.REJECTED.raw,
+                        "latestUpdateRejectionReason" to cleanReason,
+                        "latestUpdateRequestId" to request.id,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            // Notify uploader of update review outcome
+            try {
+                val notifId = "notif_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                db.collection("users").document(request.uploaderId)
+                    .collection("notifications").document(notifId)
+                    .set(
+                        mapOf(
+                            "userId" to request.uploaderId,
+                            "title" to (
+                                if (approve) "Update Approved: ${request.appName}"
+                                else "Update Rejected: ${request.appName}"
+                                ).take(120),
+                            "body" to (
+                                if (approve) "Version ${request.newVersionName} (Code ${request.newVersionCode}) is now live on divu स्टोर्स!"
+                                else "Update ${request.newVersionName} was rejected: $cleanReason"
+                                ).take(500),
+                            "type" to if (approve) NotificationType.APP_UPDATE.raw else NotificationType.APP_REJECTED.raw,
+                            "relatedAppId" to request.appId,
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+            } catch (_: Exception) {
+                // Non-fatal notification failure
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, reqPath)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun deleteChunkedApkPackage(packageAppId: String) {
+        val pkgRef = db.collection("apk_packages").document(packageAppId)
+        val chunks = pkgRef.collection("chunks").get().await()
+        for (doc in chunks.documents) {
+            doc.reference.delete().await()
+        }
+        pkgRef.delete().await()
     }
 
     // --- DOWNLOAD RECORDING ---

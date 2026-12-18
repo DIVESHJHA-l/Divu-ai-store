@@ -68,6 +68,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.AppStatus
 import com.example.model.ApplicationListing
+import com.example.model.UpdateApprovalStatus
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberPending
 import com.example.ui.theme.CrimsonAlert
@@ -176,6 +177,28 @@ fun AppStatusBadge(status: AppStatus, modifier: Modifier = Modifier) {
         AppStatus.APPROVED -> EmeraldContainer to EmeraldVerified
         AppStatus.PENDING -> AmberContainer to AmberPending
         AppStatus.REJECTED, AppStatus.BLOCKED, AppStatus.REMOVED -> CrimsonContainer to CrimsonAlert
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = bg,
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.45f))
+    ) {
+        Text(
+            text = status.label,
+            color = fg,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun UpdateStatusBadge(status: UpdateApprovalStatus, modifier: Modifier = Modifier) {
+    val (bg, fg) = when (status) {
+        UpdateApprovalStatus.APPROVED -> EmeraldContainer to EmeraldVerified
+        UpdateApprovalStatus.PENDING -> AmberContainer to AmberPending
+        UpdateApprovalStatus.REJECTED -> CrimsonContainer to CrimsonAlert
     }
     Surface(
         modifier = modifier,

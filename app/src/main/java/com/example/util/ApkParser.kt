@@ -119,13 +119,8 @@ object ApkParser {
                 val minAndroidVersion = sdkToAndroidVersion(minSdk)
                 val requestedPermissions = pkgInfo.requestedPermissions?.toList() ?: emptyList()
 
-                val hasSigningCerts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    pkgInfo.signingInfo?.apkContentsSigners?.isNotEmpty() == true ||
-                        pkgInfo.signingInfo?.signingCertificateHistory?.isNotEmpty() == true
-                } else {
-                    @Suppress("DEPRECATION")
-                    pkgInfo.signatures?.isNotEmpty() == true
-                }
+                val signingCertSha256 = extractSigningCertSha256(pkgInfo)
+                val hasSigningCerts = signingCertSha256.isNotBlank()
 
                 val iconBytes = appInfo?.loadIcon(pm)?.toPngBytes()
 
@@ -151,6 +146,7 @@ object ApkParser {
                         hasManifest = hasManifest,
                         hasDexCode = hasDex,
                         hasSigningCerts = hasSigningCerts,
+                        signingCertSha256 = signingCertSha256,
                         requestedPermissions = requestedPermissions,
                         securitySummary = summary,
                         extractedIconBytes = iconBytes
@@ -160,6 +156,24 @@ object ApkParser {
                 Result.failure(e)
             }
         }
+
+    private fun extractSigningCertSha256(pkgInfo: PackageInfo): String {
+        val rawCerts: Array<android.content.pm.Signature>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pkgInfo.signingInfo
+            val active = info?.apkContentsSigners
+            if (!active.isNullOrEmpty()) active else info?.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures
+        }
+        if (rawCerts.isNullOrEmpty()) return ""
+        val digest = MessageDigest.getInstance("SHA-256")
+        return rawCerts.mapNotNull { sig ->
+            val bytes = sig.toByteArray()
+            if (bytes.isEmpty()) null
+            else digest.digest(bytes).joinToString("") { "%02x".format(it) }
+        }.sorted().joinToString(",").take(256)
+    }
 
     fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
